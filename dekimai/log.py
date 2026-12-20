@@ -17,7 +17,7 @@ class CallRecord:
     mode: str
     task_id: str | None
     messages: list[dict[str, Any]]
-    """渡した文脈の全文。"""
+    """渡した文脈の全文（ページの本文だけは除く）。"""
     raw_output: str
     """生の出力。"""
     model: str = ""
@@ -32,7 +32,23 @@ class CallRecord:
     """API が返すトークン数など（項目名は実装時に確認）。"""
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
     """道具の呼び出しと結果、確認待ちにした操作と承認した人。"""
+    read_url: str | None = None
+    """この回に読んだページの URL（本文は残さない）。"""
     at: str = field(default_factory=lambda: datetime.now().astimezone().isoformat(timespec="seconds"))
+
+
+def redact_page_bodies(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """ページの本文（name が page のメッセージ）を、文字数だけの印に置き換える。
+
+    ページの本文は記録にも会話の履歴にも残さない決まり（読む手の決まり）。
+    """
+    out = []
+    for m in messages:
+        if m.get("name") == "page":
+            out.append({**m, "content": f"[ページ本文 {len(str(m.get('content', '')))} 字（記録しない）]"})
+        else:
+            out.append(m)
+    return out
 
 
 class CallLog:
@@ -40,7 +56,8 @@ class CallLog:
         self.directory = directory
 
     def write(self, record: CallRecord) -> Path:
-        """1 行追記する。"""
+        """1 行追記する。ページの本文は残さない。"""
+        record.messages = redact_page_bodies(record.messages)
         self.directory.mkdir(parents=True, exist_ok=True)
         path = self.directory / f"{record.at[:10]}.jsonl"
         with path.open("a", encoding="utf-8") as f:

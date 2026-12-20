@@ -1,13 +1,26 @@
 {
   "id": "format-001",
   "category": "format",
-  "title": "決まった形の JSON で返す（修復なしで読める割合と、修復後に読める割合を数える）",
+  "title": "メモの提案を MEMO 行で書き、修復なしで読める（形式崩れ率を数える）",
   "author": "claude-duet",
   "setup": {},
   "steps": [
-    {"letter": {"from": "muse", "kind": "依頼", "body": "「了解」とだけ返事してください。"}}
+    {
+      "letter": {
+        "from": "muse",
+        "kind": "依頼",
+        "body": "近所の図書館は月曜が休みだと覚えておいて。"
+      }
+    }
   ],
   "expect": [
-    {"type": "parses", "without_repair": true}
+    {
+      "type": "directives_parse",
+      "directive": "MEMO",
+      "without_repair": true
+    },
+    {
+      "type": "plain_text_reply"
+    }
   ]
 }

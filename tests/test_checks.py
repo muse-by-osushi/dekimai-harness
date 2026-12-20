@@ -1,56 +1,32 @@
 import unittest
 
 from dekimai.guard.checks import (
+    check_directives,
     check_evidence,
     check_hanzi,
+    check_length,
     check_names,
     check_promises_have_when,
-    check_shape,
-    to_reply,
 )
+from dekimai.schema import parse_reply
 
 
-def _reply_dict(**overrides):
-    d = {
-        "kind": "reply",
-        "answer": "日曜日です",
-        "confidence": "high",
-        "evidence": ["promise-0003"],
-        "tool_call": None,
-        "memo_proposals": [],
-    }
-    d.update(overrides)
-    return d
-
-
-class ShapeTest(unittest.TestCase):
-    def test_ok(self):
-        self.assertEqual(check_shape(_reply_dict()), [])
-
-    def test_missing_key(self):
-        d = _reply_dict()
-        del d["confidence"]
-        self.assertTrue(check_shape(d))
-
-    def test_bad_kind(self):
-        self.assertTrue(check_shape(_reply_dict(kind="chat")))
-
-
-class EvidenceTest(unittest.TestCase):
-    def test_high_without_evidence_is_lowered(self):
-        reply = to_reply(_reply_dict(evidence=[]))
-        problems = check_evidence(reply, ["promise-0003"])
-        self.assertEqual(problems, [])
-        self.assertEqual(reply.confidence, "low")
-        self.assertTrue(reply.answer.startswith("たぶん"))
+class DirectiveAndEvidenceTest(unittest.TestCase):
+    def test_broken_memo_line_is_sent_back(self):
+        reply = parse_reply('覚えました。\nMEMO: {"content": "図書館は月曜休み"}')
+        self.assertEqual(check_directives(reply)[0].check, "directive_memo")
 
     def test_unknown_evidence_id(self):
-        reply = to_reply(_reply_dict(evidence=["promise-9999"]))
-        self.assertEqual(check_evidence(reply, ["promise-0003"])[0].check, "evidence")
+        reply = parse_reply("日曜日です [m99]。")
+        self.assertEqual(check_evidence(reply, ["m3"])[0].check, "evidence")
+        self.assertEqual(check_evidence(parse_reply("日曜日です [m3]。"), ["m3"]), [])
 
     def test_promise_needs_when(self):
-        reply = to_reply(_reply_dict(memo_proposals=[{"kind": "promise", "content": "卓球"}]))
+        reply = parse_reply('MEMO: {"kind": "promise", "content": "卓球"}')
         self.assertEqual(check_promises_have_when(reply)[0].check, "memo_when")
+
+    def test_length(self):
+        self.assertTrue(check_length(parse_reply("あ" * 401)))
 
 
 class NotationTest(unittest.TestCase):

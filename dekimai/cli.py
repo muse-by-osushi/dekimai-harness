@@ -16,6 +16,12 @@ from dekimai.config import DEFAULT_SETTINGS_PATH, ConfigError, load_model_config
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 EXAMPLE_SETTINGS = REPO_ROOT / "settings.example.toml"
+SOUL = REPO_ROOT / "soul.md"
+
+
+def soul_lines(text: str) -> list[str]:
+    """soul.md から常駐メモ（[!] で始まる行）だけを取り出す。"""
+    return [line.strip() for line in text.splitlines() if line.strip().startswith("[!]")]
 
 
 def _cmd_init_data(args: argparse.Namespace) -> int:
@@ -31,6 +37,10 @@ def _cmd_init_data(args: argparse.Namespace) -> int:
     settings = load_settings(settings_path, repo_root=REPO_ROOT)
     for d in settings.data_dirs():
         d.mkdir(parents=True, exist_ok=True)
+    memo = settings.memory_dir / "memo.md"
+    if not memo.exists():
+        memo.write_text("\n".join(soul_lines(SOUL.read_text(encoding="utf-8"))) + "\n", encoding="utf-8")
+        print(f"SOUL からメモを作りました: {memo}")
     print(f"データフォルダを用意しました: {settings.data_dir}")
     return 0
 

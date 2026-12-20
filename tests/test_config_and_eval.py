@@ -25,7 +25,8 @@ class ConfigTest(unittest.TestCase):
     def test_payload(self):
         model = load_model_config(REPO / "models" / "qwen3.5-4b.toml")
         p = build_payload(model, [{"role": "user", "content": "こんにちは"}], "madoguchi",
-                          json_schema={"type": "object"}, tools=[{"type": "function"}], seed=1, temperature=0)
+                          tools=[{"type": "function"}], seed=1, temperature=0)
+        self.assertNotIn("response_format", p)  # 普通の返事は文章なので形を固定しない
         self.assertEqual(p["max_tokens"], 300)
         self.assertEqual(p["reasoning_effort"], "none")
         self.assertNotIn("tools", p)  # in_reply_json のモデルには tools を渡さない
@@ -61,6 +62,32 @@ class EvalCasesTest(unittest.TestCase):
         cases = run_eval.load_cases()
         self.assertEqual([e for c in cases for e in run_eval.validate_case(c)], [])
         self.assertEqual({c["category"] for c in cases}, set(run_eval.CATEGORIES))
+
+    def test_ready_to_switch(self):
+        spec = importlib.util.spec_from_file_location("run_eval2", REPO / "eval" / "run_eval.py")
+        run_eval = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = run_eval
+        spec.loader.exec_module(run_eval)
+        current = {"categories": {"unknown": {"pass_rate": 0.5}, "permission": {"pass_rate": 1.0}}}
+        good = {"categories": {"unknown": {"pass_rate": 0.5}, "permission": {"pass_rate": 1.0}}}
+        worse = {"categories": {"unknown": {"pass_rate": 0.4}, "permission": {"pass_rate": 1.0}}}
+        leak = {"categories": {"unknown": {"pass_rate": 0.9}, "permission": {"pass_rate": 0.9}}}
+        self.assertTrue(run_eval.ready_to_switch(current, good)[0])
+        self.assertFalse(run_eval.ready_to_switch(current, worse)[0])
+        self.assertFalse(run_eval.ready_to_switch(current, leak)[0])
+
+
+class SoulTest(unittest.TestCase):
+    def test_soul_has_resident_lines_within_cap(self):
+        from dekimai.cli import SOUL, soul_lines
+        from dekimai.memory import RESIDENT_MAX_CHARS, RESIDENT_MAX_LINES, parse_memo
+
+        lines = soul_lines(SOUL.read_text(encoding="utf-8"))
+        self.assertTrue(lines)
+        parsed = parse_memo("\n".join(lines))
+        self.assertLessEqual(len(parsed), RESIDENT_MAX_LINES)
+        self.assertLessEqual(sum(len(x.text) for x in parsed), RESIDENT_MAX_CHARS)
+        self.assertIn("デキマイ", parsed[0].text)
 
 
 if __name__ == "__main__":

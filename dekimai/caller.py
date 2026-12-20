@@ -6,7 +6,8 @@ Muse Glimmer 30B を、同じ呼び出し方で使えるようにする。モデ
 
 - ストリーミングで受け取り、``StopGuard`` で長さ・時間・繰り返しを見て打ち切る。
 - thinking は使わない。``reasoning_effort`` は設定の値をそのまま渡す（既定は none）。
-- 返事の形は ``response_format`` に JSON スキーマを渡して頼む。崩れる前提で後段の検査を必ず通す。
+- 普通の返事は文章のまま受け取る（毎回 JSON にはしない）。``json_schema`` は評価などで
+  形を固定したいときだけ渡す。
 """
 
 from __future__ import annotations

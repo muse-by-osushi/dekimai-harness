@@ -11,7 +11,7 @@ def _run(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     if ctx.memory is None:
         return ToolResult(ok=False, error="記憶が読み込まれていません")
     items = ctx.memory.search(str(args.get("query", "")), limit=10)
-    return ToolResult(ok=True, output=[f"{i.id}: {i.render()}" for i in items])
+    return ToolResult(ok=True, output=[f"{i.id}: {i.text}" for i in items])
 
 
 TOOL = Tool(

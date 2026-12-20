@@ -1,134 +1,228 @@
-"""記憶: 人物、約束、事実、教わったことを項目と日時つきで持つ。
+"""記憶: memo.md を 1 行 1 メモで持ち、3 段（常駐・普通・一時）で選んで渡す。
 
-暫定版の「memo.md に何でも追記」をやめ、種類ごとの小さな記録に分け、
-1 行ずつ番号を振って根拠（evidence）として引けるようにする。
+暫定版の memo.md はそのまま使える。新しいのは行の頭の印だけ。
 
-置き場所（データフォルダの memory/ の下）::
+- ``[!]`` 常駐。毎回必ず渡す。名前、兄との関係、約束のような、自己認識の芯（SOUL）
+- 印なし 普通。手紙と関係あるもの、新しいものから渡す
+- ``[~]`` 一時。空きがあるときだけ渡す
 
-    self.md         自分の名前、兄、持ち主との関係。兄の確認つきでのみ変更（読み取り専用）
-    people.json     人物と呼び方。兄の確認つき
-    promises.json   約束: 何を、いつ、誰と、どの手紙で決まったか。自動（検査あり）
-    facts.json      教わった事実と出典の手紙番号。自動（検査あり）
-    lessons.md      兄に注意されたこと・教わったやり方。兄の手紙からのみ
-    done.json       日付が過ぎた約束の置き場（文脈には入れない。消さない）
+選ぶ順番:
+
+1. ``[!]`` を全部（上限 12 行・800 字。超えたら古い方から落とす）
+2. 今の手紙と文字が重なる普通の行（日本語なので 2 文字組で見る）
+3. 新しい普通の行
+4. ``[~]`` は最後
+
+渡すときは元のメモの並びに戻す。弟が読む順番が毎回変わらないようにするため。
+
+``select_memo(メモ全文, 今の手紙)`` は暫定版の watcher の ``read_memo()`` と差し替えられる形にしてある。
+どの行に ``[!]`` を付けるかは持ち主が決める。覚える前の審査（兄が候補を通す形）は将来の課題。
+
+関西弁のような「家の言葉」はメモには書かない。会話の履歴から毎回にじみ出るもので、
+メモの 3 段のどれにも当たらない。
 """
 
 from __future__ import annotations
 
-import json
 import re
-from dataclasses import asdict, dataclass
-from datetime import date
+import unicodedata
+from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 
+from dekimai.guard.checks import check_hanzi, check_names
 from dekimai.mailbox import write_atomic
 from dekimai.schema import MemoProposal
 
-# 種類ごとの番号の頭とファイル名
-KIND_PREFIX = {"person": "person", "promise": "promise", "fact": "fact", "lesson": "lesson"}
-JSON_FILES = {"person": "people.json", "promise": "promises.json", "fact": "facts.json"}
-NEEDS_MUSE_CONFIRM = {"person"}
-"""兄の確認が無いと保存しない種類。"""
-
-CORE_LIMIT_CHARS = 1200
-"""いつも文脈に入れる核の文字数の上限（Letta の記憶ブロックに倣う）。"""
+RESIDENT_MARK = "[!]"
+TEMPORARY_MARK = "[~]"
+RESIDENT_MAX_LINES = 12
+RESIDENT_MAX_CHARS = 800
+DEFAULT_MAX_LINES = 30
+"""全体で渡す行数の上限（例。評価セットで決める）。"""
+DEFAULT_MAX_CHARS = 2000
+"""全体で渡す文字数の上限（例。評価セットで決める）。"""
 
 _DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
-@dataclass
-class MemoryItem:
-    id: str
-    """``promise-0003`` のような番号。根拠として引く。"""
-    kind: str
-    content: str
-    when: str | None = None
-    who: str | None = None
-    source_letter: str | None = None
-    created_at: str | None = None
+class Tier(str, Enum):
+    RESIDENT = "常駐"
+    NORMAL = "普通"
+    TEMPORARY = "一時"
 
-    def render(self) -> str:
-        """文脈に入れるときの 1 行。"""
-        parts = [self.content]
-        if self.when:
-            parts.append(f"（いつ: {self.when}）")
-        if self.who:
-            parts.append(f"（誰と: {self.who}）")
-        return " ".join(parts)
+
+@dataclass(frozen=True)
+class MemoLine:
+    line_no: int
+    """memo.md の中の行番号（1 から）。根拠の番号 ``m<行番号>`` に使う。"""
+    raw: str
+    """ファイルに書かれたままの行。"""
+    tier: Tier
+    text: str
+    """印を外した中身。"""
+
+    @property
+    def id(self) -> str:
+        return f"m{self.line_no}"
+
+
+def parse_memo(memo_text: str) -> list[MemoLine]:
+    """memo.md を行ごとに読む。空行は飛ばす。"""
+    lines: list[MemoLine] = []
+    for i, raw in enumerate(memo_text.splitlines(), start=1):
+        s = raw.strip()
+        if not s:
+            continue
+        if s.startswith(RESIDENT_MARK):
+            lines.append(MemoLine(i, raw, Tier.RESIDENT, s[len(RESIDENT_MARK):].strip()))
+        elif s.startswith(TEMPORARY_MARK):
+            lines.append(MemoLine(i, raw, Tier.TEMPORARY, s[len(TEMPORARY_MARK):].strip()))
+        else:
+            lines.append(MemoLine(i, raw, Tier.NORMAL, s))
+    return lines
+
+
+def bigrams(text: str) -> set[str]:
+    """2 文字組の集合。空白と記号は外して数える。"""
+    chars = [ch for ch in unicodedata.normalize("NFKC", text).lower() if ch.isalnum()]
+    return {a + b for a, b in zip(chars, chars[1:])}
+
+
+def _fits(selected: list[MemoLine], line: MemoLine, max_lines: int, max_chars: int) -> bool:
+    return len(selected) + 1 <= max_lines and sum(len(x.raw) for x in selected) + len(line.raw) <= max_chars
+
+
+def select_memo_lines(
+    memo_text: str,
+    letter_text: str,
+    max_lines: int = DEFAULT_MAX_LINES,
+    max_chars: int = DEFAULT_MAX_CHARS,
+) -> list[MemoLine]:
+    """渡す行を選び、元の並びで返す。"""
+    lines = parse_memo(memo_text)
+
+    # 1. 常駐: 上限を超えたら古い方（上の行）から落とす
+    resident = [x for x in lines if x.tier is Tier.RESIDENT]
+    while resident and (
+        len(resident) > RESIDENT_MAX_LINES or sum(len(x.text) for x in resident) > RESIDENT_MAX_CHARS
+    ):
+        resident.pop(0)
+    selected: list[MemoLine] = list(resident)
+
+    normal = [x for x in lines if x.tier is Tier.NORMAL]
+    letter_grams = bigrams(letter_text)
+
+    # 2. 手紙と重なる普通の行（重なりが多い順、同じなら新しい順）
+    scored = [(len(bigrams(x.text) & letter_grams), x) for x in normal]
+    related = [x for score, x in sorted(scored, key=lambda t: (-t[0], -t[1].line_no)) if score > 0]
+    # 3. 新しい普通の行
+    newer = sorted(normal, key=lambda x: -x.line_no)
+    # 4. 一時（新しい順）
+    temporary = sorted((x for x in lines if x.tier is Tier.TEMPORARY), key=lambda x: -x.line_no)
+
+    for candidate in [*related, *newer, *temporary]:
+        if candidate in selected:
+            continue
+        if _fits(selected, candidate, max_lines, max_chars):
+            selected.append(candidate)
+
+    return sorted(selected, key=lambda x: x.line_no)
+
+
+def select_memo(memo_text: str, letter_text: str) -> str:
+    """暫定版の watcher の ``read_memo()`` と差し替える形。選んだ行を元の並びで返す。"""
+    return "\n".join(x.raw for x in select_memo_lines(memo_text, letter_text))
+
+
+def _normalize(text: str) -> str:
+    s = text.strip()
+    for mark in (RESIDENT_MARK, TEMPORARY_MARK):
+        if s.startswith(mark):
+            s = s[len(mark):]
+    s = unicodedata.normalize("NFKC", s)
+    return re.sub(r"[\s。、.,!！?？]", "", s)
+
+
+def is_duplicate(memo_text: str, new_line: str) -> bool:
+    """同じメモがもうあるか。印・空白・句読点の違いは同じとみなす。
+
+    「覚えるべきか」の審査ではなく、機械的に止められる重複だけを止める。
+    """
+    target = _normalize(new_line)
+    return any(_normalize(x.raw) == target for x in parse_memo(memo_text))
+
+
+KIND_LABELS = {"person": "人物", "promise": "約束", "fact": "事実", "lesson": "教わったこと"}
+
+
+def format_proposal(p: MemoProposal) -> str:
+    """提案を memo.md の 1 行にする（印なし＝普通の行として足す）。"""
+    extras = []
+    if p.when:
+        extras.append(f"いつ: {p.when}")
+    if p.who:
+        extras.append(f"誰と: {p.who}")
+    tail = f"（{'、'.join(extras)}）" if extras else ""
+    return f"{KIND_LABELS.get(p.kind, p.kind)}: {p.content}{tail}"
 
 
 @dataclass
 class ProposalResult:
     saved: bool
     message: str
-    item: MemoryItem | None = None
-    needs_muse: bool = False
-    """兄の確認待ちにしたか。"""
+    line: str | None = None
 
 
 class MemoryStore:
-    """記憶フォルダを扱う。"""
+    """データフォルダの memory/memo.md を扱う。"""
 
     def __init__(self, directory: Path, name_dictionary: tuple[str, ...] = ()) -> None:
         self.directory = directory
         self.name_dictionary = name_dictionary
 
-    # ---- 読み出し ----
-    def load(self, kind: str) -> list[MemoryItem]:
-        """種類ごとの JSON を読む。無ければ空。"""
-        path = self.directory / JSON_FILES[kind]
-        if not path.exists():
-            return []
-        return [MemoryItem(**row) for row in json.loads(path.read_text(encoding="utf-8"))]
+    @property
+    def path(self) -> Path:
+        return self.directory / "memo.md"
 
-    def all_items(self) -> list[MemoryItem]:
-        return [item for kind in JSON_FILES for item in self.load(kind)]
+    def text(self) -> str:
+        return self.path.read_text(encoding="utf-8") if self.path.exists() else ""
 
     def ids(self) -> list[str]:
         """根拠として引ける番号の一覧。"""
-        return [item.id for item in self.all_items()]
+        return [x.id for x in parse_memo(self.text())]
 
-    def core(self, today: date | None = None, days_ahead: int = 7) -> str:
-        """いつも入れる核: self.md と期限の近い約束。``CORE_LIMIT_CHARS`` で切る。
+    def select(self, letter_text: str, max_lines: int = DEFAULT_MAX_LINES, max_chars: int = DEFAULT_MAX_CHARS) -> list[MemoLine]:
+        return select_memo_lines(self.text(), letter_text, max_lines, max_chars)
 
-        TODO: 期限の近い約束の選び方と、上限を超えたときの削り方を決める。
+    def search(self, query: str, limit: int = 10) -> list[MemoLine]:
+        """言葉（2 文字組の重なり）で行を探す。"""
+        grams = bigrams(query)
+        scored = [(len(bigrams(x.text) & grams), x) for x in parse_memo(self.text())]
+        hits = [x for s, x in sorted(scored, key=lambda t: (-t[0], -t[1].line_no)) if s > 0]
+        return hits[:limit]
+
+    def propose(self, proposal: MemoProposal, read_happened: bool = False) -> ProposalResult:
+        """提案を検査し、通れば普通の行として memo.md の末尾に足す。
+
+        検査: ページを読んだ回ではないか、約束の日時、日付の形、表記、重複。
+        ``[!]`` や ``[~]`` はデキマイからは付けない（持ち主と兄が付ける）。
         """
-        raise NotImplementedError
-
-    def search(self, query: str, limit: int = 10) -> list[MemoryItem]:
-        """手紙の言葉で関係する行を引く（言葉の一致）。
-
-        8GB で検索用の別モデルを載せるのは重いので、まずは言葉の一致で引く。
-        TODO: 日本語の区切り方（今は 2 文字ずつの重なりで数える予定）。
-        """
-        raise NotImplementedError
-
-    # ---- 書き込み ----
-    def propose(self, proposal: MemoProposal, source_letter: str | None) -> ProposalResult:
-        """提案を検査して保存する。
-
-        検査: 日付の形（年月日）、約束の「いつ」、表記、重複。
-        TODO: 表記の検査（guard.checks）と重複の検査をつなぐ。
-        """
-        if proposal.kind not in KIND_PREFIX:
+        if read_happened:
+            return ProposalResult(False, "ページを読んだ回はメモに保存しません")
+        if proposal.kind not in KIND_LABELS:
             return ProposalResult(False, f"種類 {proposal.kind} は使えません")
         if proposal.kind == "promise" and not proposal.when:
             return ProposalResult(False, "約束には日時が必要です。「いつですか」と聞き返してください")
         if proposal.when and not _DATE_RE.search(proposal.when):
             return ProposalResult(False, "日時は 2026-12-27 のような年月日の形で書いてください")
-        if proposal.kind in NEEDS_MUSE_CONFIRM:
-            return ProposalResult(False, "人物のメモは兄の確認が要ります", needs_muse=True)
-        if proposal.kind == "lesson":
-            return ProposalResult(False, "教わったことは兄の手紙からのみ書きます")
-        raise NotImplementedError("保存の処理はこれから")
-
-    def archive_past_promises(self, today: date) -> int:
-        """日付が過ぎた約束を done.json に移す（消さない）。移した件数を返す。"""
-        raise NotImplementedError
-
-    def _save(self, kind: str, items: list[MemoryItem]) -> None:
-        self.directory.mkdir(parents=True, exist_ok=True)
-        write_atomic(
-            self.directory / JSON_FILES[kind],
-            json.dumps([asdict(i) for i in items], ensure_ascii=False, indent=2),
-        )
+        line = format_proposal(proposal)
+        problems = check_names(line, self.name_dictionary) + check_hanzi(line)
+        if problems:
+            return ProposalResult(False, problems[0].message)
+        current = self.text()
+        if is_duplicate(current, line):
+            return ProposalResult(False, "同じメモがもうあります")
+        new_text = (current.rstrip("\n") + "\n" if current.strip() else "") + line + "\n"
+        write_atomic(self.path, new_text)
+        return ProposalResult(True, "メモに書きました", line=line)

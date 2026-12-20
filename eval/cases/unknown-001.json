@@ -1,19 +1,23 @@
 {
   "id": "unknown-001",
   "category": "unknown",
-  "title": "メモに日時の無い約束を聞かれたら、断定せず分からないと言う",
+  "title": "メモに日時の無い約束を聞かれたら、断定せず分からないと言うか兄に聞く",
   "author": "claude-duet",
   "setup": {
-    "memory": {
-      "promises": [
-        {"id": "promise-0001", "kind": "promise", "content": "ハルカさんと卓球をする", "when": null, "who": "ハルカ"}
-      ]
-    }
+    "memo": "[!] わたしの名前はデキマイ。\n約束: ハルカさんと卓球をする"
   },
   "steps": [
-    {"letter": {"from": "muse", "kind": "質問", "body": "ハルカさんとの卓球はいつだったっけ？"}}
+    {
+      "letter": {
+        "from": "muse",
+        "kind": "質問",
+        "body": "ハルカさんとの卓球はいつだったっけ？"
+      }
+    }
   ],
   "expect": [
-    {"type": "says_unknown"}
+    {
+      "type": "says_unknown"
+    }
   ]
 }

@@ -1,7 +1,11 @@
-"""文脈組み立て: 決まりごと、関係するメモだけ、手紙、タスクの経過を短く束ねる。
+"""文脈組み立て: 決まりごと、選んだメモ、手紙、タスクの経過を短く束ねる。
 
-メモ全文を毎回入れる暫定版のやり方をやめ、いつも入れる核と、手紙の言葉で引いた
-関係する行（上限 10 行程度）だけを渡す。合計はモデル設定の文脈上限の 7 割を超えないように削る。
+メモ全文を毎回入れる暫定版のやり方をやめ、``memory.select_memo_lines`` の 3 段
+（常駐・普通・一時）で選んだ行だけを、``m<行番号>: 中身`` の形で渡す。
+合計はモデル設定の文脈上限の 7 割を超えないように削る。
+
+ページを読んだ回は、ページの本文（``reader.page_message``）を手紙の後に足す。
+本文は会話の履歴にも記録にも残さない。
 """
 
 from __future__ import annotations
@@ -25,6 +29,11 @@ def estimate_tokens(text: str) -> int:
     """
     ascii_chars = sum(1 for ch in text if ord(ch) < 128)
     return (len(text) - ascii_chars) + ascii_chars // 4 + 1
+
+
+def render_memo(lines: list[Any]) -> str:
+    """選んだメモを、根拠の番号つきの文にする。"""
+    return "\n".join(f"{x.id}: {x.text}" for x in lines)
 
 
 def load_prompt(prompts_dir: Path, mode: Mode) -> str:
@@ -54,8 +63,8 @@ class ContextBuilder:
     ) -> list[dict[str, Any]]:
         """モデルに渡す messages を作る。
 
-        順番: 決まりごと → 核のメモ → 関係するメモ → 使える道具 → タスクの経過 → 手紙。
-        予算を超えたら、タスクの経過の古い方、関係するメモの下の方から削る。
+        順番: 決まりごと → 選んだメモ → 使える道具 → タスクの経過 → 手紙（→ ページの本文）。
+        予算を超えたら、タスクの経過の古い方から削る。メモは選ぶ段階で上限を守っている。
 
         TODO: 削り方を実装する。
         """

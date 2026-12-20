@@ -1,5 +1,7 @@
 """正規化: 壊れかけの JSON を、パースできる形に直す。
 
+普通の返事は文章のままなので、修復をかけるのは MEMO / TOOL の行の JSON だけ。
+
 暫定版の「全角引用符を半角へ」を引き継ぎ、前後の余計な文やコードの囲み、
 最後の余計なカンマも外す。``json-repair`` が入っていれば最後にそれも通す。
 
@@ -124,3 +126,21 @@ def _try_parse(text: str) -> dict[str, Any] | None:
     except (json.JSONDecodeError, ValueError):
         return None
     return value if isinstance(value, dict) else None
+
+
+class RepairingLoader:
+    """``schema.parse_reply`` に渡す、修復つきの JSON の読み手。
+
+    読んだ行ごとに、かけた修復を ``applied`` に積む（記録と評価で数える）。
+    """
+
+    def __init__(self, steps: tuple[str, ...] | list[str]) -> None:
+        self.steps = steps
+        self.applied: list[str] = []
+
+    def __call__(self, text: str) -> dict[str, Any]:
+        result = repair_json(text, self.steps)
+        self.applied.extend(result.applied)
+        if result.parsed is None:
+            raise ValueError(result.error)
+        return result.parsed

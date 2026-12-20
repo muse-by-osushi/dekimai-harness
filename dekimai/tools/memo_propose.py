@@ -17,7 +17,7 @@ def _run(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         when=args.get("when"),
         who=args.get("who"),
     )
-    result = ctx.memory.propose(proposal, source_letter=None)
+    result = ctx.memory.propose(proposal, read_happened=ctx.read_happened)
     return ToolResult(ok=result.saved, output=result.message, error=None if result.saved else result.message)
 
 
