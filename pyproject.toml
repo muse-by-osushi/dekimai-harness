@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dekimai-harness"
+version = "0.0.1"
+description = "小型ローカルLLM「デキマイ」を、兄のMuseと手紙で働けるようにするハーネス"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.11"
+# 標準ライブラリだけで動くようにする。必須の依存は入れない。
+dependencies = []
+
+[project.optional-dependencies]
+# JSON の修復を強くしたいときだけ入れる（無くても動く）
+repair = ["json-repair"]
+
+[project.scripts]
+dekimai = "dekimai.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["dekimai*"]

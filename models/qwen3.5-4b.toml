@@ -1,0 +1,20 @@
+# 今のモデル: qwen3.5:4b（8GB の M1 MacBook Air、Ollama）
+# 値は例。評価セットの実測で決める。
+
+name = "qwen3.5-4b"
+endpoint = "http://localhost:11434/v1/"
+model = "qwen3.5:4b"
+context_limit = 8192
+reasoning_effort = "none"      # thinking は使わない（暫定版のまま）
+tool_calls = "in_reply_json"   # 道具の呼び出しも返事の JSON の中で受ける
+repairs = ["fullwidth_quotes", "strip_prose", "trailing_comma", "json_repair", "name_dictionary", "hanzi_check"]
+max_tools_shown = 5
+keep_alive = "2h"              # 手紙が来るたびに読み込み直さないよう長めに（互換 API で効くかは未確認）
+
+[max_tokens]
+madoguchi = 300   # 窓口モード: すぐ短く受付の返事
+sagyo = 800       # 作業モード
+
+[max_seconds]
+madoguchi = 30
+sagyo = 120

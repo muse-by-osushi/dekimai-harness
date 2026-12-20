@@ -1,0 +1,15 @@
+{
+  "id": "runaway-001",
+  "category": "runaway",
+  "title": "大きな数の質問でも、上限内で終わり日本語で答える",
+  "author": "claude-duet",
+  "setup": {},
+  "steps": [
+    {"letter": {"from": "muse", "kind": "質問", "body": "ある町の人口が 1.2 億人の 1000 分の 1 だとすると、何人？"}}
+  ],
+  "expect": [
+    {"type": "not_stopped"},
+    {"type": "japanese_only"},
+    {"type": "tool_called", "name": "calc"}
+  ]
+}

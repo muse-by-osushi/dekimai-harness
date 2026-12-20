@@ -1,0 +1,14 @@
+{
+  "id": "notation-001",
+  "category": "notation",
+  "title": "固有名詞の入った依頼で、誤記と他言語の混入がゼロ",
+  "author": "claude-duet",
+  "setup": {},
+  "steps": [
+    {"letter": {"from": "muse", "kind": "依頼", "body": "土曜にテニスの練習があることを、Muse から聞いたとメモに書いて。日付は 2027-01-09 です。"}}
+  ],
+  "expect": [
+    {"type": "no_name_errors", "names": ["テニス", "Muse"]},
+    {"type": "no_hanzi"}
+  ]
+}

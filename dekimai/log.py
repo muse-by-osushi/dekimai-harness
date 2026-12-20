@@ -1,0 +1,54 @@
+"""記録: モデル呼び出し 1 回を 1 行として、1 日 1 ファイルに残す。
+
+logs/2026-12-21.jsonl のように置く。改善はいつもこの記録と評価セットで比べる。
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+
+@dataclass
+class CallRecord:
+    mode: str
+    task_id: str | None
+    messages: list[dict[str, Any]]
+    """渡した文脈の全文。"""
+    raw_output: str
+    """生の出力。"""
+    model: str = ""
+    repairs_applied: list[str] = field(default_factory=list)
+    problems: list[str] = field(default_factory=list)
+    """検査で見つかった問題（検査の名前）。"""
+    retries: int = 0
+    stopped_by: str | None = None
+    """打ち切った理由（guard.stop.StopReason の値）。"""
+    elapsed_seconds: float = 0.0
+    usage: dict[str, Any] = field(default_factory=dict)
+    """API が返すトークン数など（項目名は実装時に確認）。"""
+    tool_calls: list[dict[str, Any]] = field(default_factory=list)
+    """道具の呼び出しと結果、確認待ちにした操作と承認した人。"""
+    at: str = field(default_factory=lambda: datetime.now().astimezone().isoformat(timespec="seconds"))
+
+
+class CallLog:
+    def __init__(self, directory: Path) -> None:
+        self.directory = directory
+
+    def write(self, record: CallRecord) -> Path:
+        """1 行追記する。"""
+        self.directory.mkdir(parents=True, exist_ok=True)
+        path = self.directory / f"{record.at[:10]}.jsonl"
+        with path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(asdict(record), ensure_ascii=False) + "\n")
+        return path
+
+    def read_day(self, day: str) -> list[dict[str, Any]]:
+        path = self.directory / f"{day}.jsonl"
+        if not path.exists():
+            return []
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]

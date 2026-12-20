@@ -1,0 +1,218 @@
+"""郵便受け: 兄 Muse と持ち主からの手紙を 1 通 1 ファイルで受け取り、返事を置く。
+
+手紙の形::
+
+    ---
+    id: 0012
+    from: muse
+    to: dekimai
+    reply_to: 0011
+    kind: 依頼
+    created_at: 2026-12-21T09:00:00+09:00
+    ---
+    日曜のテニスの予定をメモに入れておいて。
+
+決まり:
+
+- 書きかけを読まないように、差出人は一時ファイル（先頭が ``.`` か末尾が ``.tmp``）に
+  書いてから名前を変えて置く。見張りはそれ以外のファイルだけを読む。
+- 頭の ``from`` を正とする。本文の署名と違えば返事に注記する。
+- 知らない差出人の手紙は処理せず保留にする。
+- 読み終えた手紙は done/ に移す。上書きで消さない。
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
+LETTER_SUFFIX = ".md"
+
+
+class LetterFormatError(ValueError):
+    """手紙の頭の書き方が決まりどおりでないときに投げる。"""
+
+
+@dataclass
+class Letter:
+    """1 通の手紙。"""
+
+    id: str
+    sender: str
+    """差出人（頭の ``from``）。"""
+    to: str
+    kind: str
+    created_at: str
+    body: str
+    reply_to: str | None = None
+    path: Path | None = None
+    """読み込んだファイルの場所（書く前の手紙なら None）。"""
+
+
+_HEADER_RE = re.compile(r"\A---\n(.*?)\n---\n?(.*)\Z", re.S)
+_REQUIRED = ("id", "from", "to", "kind", "created_at")
+
+
+def parse_letter(text: str, path: Path | None = None) -> Letter:
+    """手紙の文字列を読む。頭が決まりどおりでなければ LetterFormatError。"""
+    m = _HEADER_RE.match(text.replace("\r\n", "\n"))
+    if not m:
+        raise LetterFormatError("手紙の頭（--- で囲んだ部分）がありません")
+    header: dict[str, str] = {}
+    for line in m.group(1).splitlines():
+        if not line.strip():
+            continue
+        if ":" not in line:
+            raise LetterFormatError(f"頭の行が「名前: 値」の形ではありません: {line!r}")
+        key, value = line.split(":", 1)
+        header[key.strip()] = value.strip()
+    missing = [k for k in _REQUIRED if not header.get(k)]
+    if missing:
+        raise LetterFormatError(f"頭に {', '.join(missing)} がありません")
+    return Letter(
+        id=header["id"],
+        sender=header["from"],
+        to=header["to"],
+        kind=header["kind"],
+        created_at=header["created_at"],
+        reply_to=header.get("reply_to") or None,
+        body=m.group(2).strip("\n"),
+        path=path,
+    )
+
+
+def format_letter(letter: Letter) -> str:
+    """手紙をファイルに書く文字列にする。"""
+    lines = [
+        "---",
+        f"id: {letter.id}",
+        f"from: {letter.sender}",
+        f"to: {letter.to}",
+    ]
+    if letter.reply_to:
+        lines.append(f"reply_to: {letter.reply_to}")
+    lines += [
+        f"kind: {letter.kind}",
+        f"created_at: {letter.created_at}",
+        "---",
+        letter.body,
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def is_ready_file(path: Path) -> bool:
+    """書きかけでない手紙ファイルか（一時ファイルは読まない）。"""
+    name = path.name
+    return (
+        path.is_file()
+        and not name.startswith(".")
+        and not name.endswith(".tmp")
+        and name.endswith(LETTER_SUFFIX)
+    )
+
+
+def write_atomic(path: Path, text: str) -> None:
+    """一時ファイルに書いてから名前を変える。読む側が書きかけを見ないため。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def signature_mismatch(letter: Letter, known_names: dict[str, tuple[str, ...]]) -> str | None:
+    """本文の最後の署名が差出人と食い違っていれば、注記の文を返す。
+
+    ``known_names`` は差出人ごとの呼び名（例: ``{"muse": ("Muse", "兄")}``）。
+    署名らしい行が無ければ何も言わない。
+
+    TODO: 署名の見つけ方は実際の手紙を見て調整する。
+    """
+    lines = [ln.strip() for ln in letter.body.splitlines() if ln.strip()]
+    if not lines:
+        return None
+    last = lines[-1].lstrip("—-― ").strip()
+    if len(last) > 20:
+        return None  # 署名にしては長いので本文とみなす
+    for sender, names in known_names.items():
+        if any(last == n or last.endswith(n) for n in names):
+            if sender != letter.sender:
+                return f"差出人は {letter.sender} ですが、本文の署名は「{last}」になっています。"
+            return None
+    return None
+
+
+class Mailbox:
+    """郵便受けのフォルダを扱う。"""
+
+    def __init__(
+        self,
+        in_dir: Path,
+        out_dir: Path,
+        done_dir: Path,
+        held_dir: Path,
+        known_senders: tuple[str, ...],
+    ) -> None:
+        self.in_dir = in_dir
+        self.out_dir = out_dir
+        self.done_dir = done_dir
+        self.held_dir = held_dir
+        self.known_senders = known_senders
+
+    def ready_letters(self) -> list[Path]:
+        """届いていて、読める状態の手紙を古い順（名前順）に返す。"""
+        if not self.in_dir.exists():
+            return []
+        return sorted(p for p in self.in_dir.iterdir() if is_ready_file(p))
+
+    def read(self, path: Path) -> Letter:
+        """手紙を読む。"""
+        return parse_letter(path.read_text(encoding="utf-8"), path=path)
+
+    def is_known_sender(self, letter: Letter) -> bool:
+        """処理してよい差出人か。"""
+        return letter.sender in self.known_senders
+
+    def archive(self, letter: Letter) -> Path:
+        """読み終えた手紙を done/ に移す。"""
+        return self._move(letter, self.done_dir)
+
+    def hold(self, letter: Letter) -> Path:
+        """処理しない手紙（知らない差出人など）を held/ に移す。"""
+        return self._move(letter, self.held_dir)
+
+    def _move(self, letter: Letter, dest_dir: Path) -> Path:
+        if letter.path is None:
+            raise ValueError("ファイルから読んだ手紙ではありません")
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest = dest_dir / letter.path.name
+        if dest.exists():  # 上書きで消さない
+            dest = dest_dir / f"{letter.path.stem}-{datetime.now():%Y%m%d%H%M%S}{LETTER_SUFFIX}"
+        shutil.move(str(letter.path), dest)
+        letter.path = dest
+        return dest
+
+    def next_id(self) -> str:
+        """返事に振る次の番号（out/ と done/ を見て、まだ使っていない 4 桁）。
+
+        TODO: 兄が振る番号と衝突しないよう、デキマイ側の番号の付け方を決める。
+        """
+        used = []
+        for d in (self.out_dir, self.done_dir):
+            if d.exists():
+                for p in d.glob(f"*{LETTER_SUFFIX}"):
+                    m = re.match(r"(\d+)", p.stem)
+                    if m:
+                        used.append(int(m.group(1)))
+        return f"{(max(used) + 1) if used else 1:04d}"
+
+    def send(self, letter: Letter) -> Path:
+        """返事を out/ に置く（一時ファイルを経由する）。"""
+        path = self.out_dir / f"{letter.id}-{letter.sender}-to-{letter.to}{LETTER_SUFFIX}"
+        write_atomic(path, format_letter(letter))
+        letter.path = path
+        return path

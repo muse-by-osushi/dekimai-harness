@@ -1,0 +1,19 @@
+# 将来のモデル: Meta Muse Glimmer 30B（llama.cpp のサーバーで動かす想定）
+# Q4_K_M の GGUF だけで 16.8GB あり、8GB の Mac には載らない。
+# 大きいメモリの Mac を用意してから、値を実機で決める。
+
+name = "muse-glimmer-30b"
+endpoint = "http://localhost:8080/v1/"   # 仮。導入時に決める
+model = "Muse-Glimmer-30B"
+# context_limit は公表値が無いので実機で決める（書かなければ未定として扱う）
+tool_calls = "native_tools"   # OpenAI 形式の tools をそのまま使う
+repairs = ["strip_prose", "trailing_comma"]
+max_tools_shown = 12
+
+[max_tokens]
+madoguchi = 300
+sagyo = 1500
+
+[max_seconds]
+madoguchi = 30
+sagyo = 180

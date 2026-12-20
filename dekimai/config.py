@@ -1,0 +1,222 @@
+"""設定ファイルの読み込み。
+
+設定は 2 種類ある。
+
+- 動かし方の設定（settings.toml）: データの置き場所、見張りの間隔、知っている差出人など。
+  個人の情報が入りうるので、リポジトリの外（既定は ``~/dekimai-data/settings.toml``）に置く。
+- モデル設定（``models/*.toml``）: 呼び出し先、文脈の長さ、出力の上限、かける修復など。
+  モデル固有の癖への対処はここに閉じ込め、本体のコードには書かない（設計原則 5）。
+
+TOML を使うのは、Python 3.11 以降なら標準ライブラリ（tomllib）だけで読めるため。
+"""
+
+from __future__ import annotations
+
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Literal
+
+ToolCallStyle = Literal["in_reply_json", "native_tools"]
+Mode = Literal["madoguchi", "sagyo"]
+"""窓口モード（すぐ短く受付の返事）と作業モード（タスク単位で道具を使う）。"""
+
+DEFAULT_DATA_DIR = Path("~/dekimai-data").expanduser()
+DEFAULT_SETTINGS_PATH = DEFAULT_DATA_DIR / "settings.toml"
+
+
+class ConfigError(ValueError):
+    """設定ファイルの中身が足りない・おかしいときに投げる。"""
+
+
+@dataclass(frozen=True)
+class ModelConfig:
+    """1 つのモデルを呼ぶための設定。
+
+    値は例で、評価セットの実測で決めていく。
+    """
+
+    name: str
+    """設定の名前（ログや評価結果に残す）。"""
+    endpoint: str
+    """OpenAI 互換 API のベース URL（例: ``http://localhost:11434/v1/``）。"""
+    model: str
+    """API に渡すモデル名（例: ``qwen3.5:4b``）。"""
+    context_limit: int | None
+    """文脈の長さの上限（トークン）。未定なら None。"""
+    max_tokens: dict[str, int]
+    """モードごとの出力の上限（トークン）。キーは ``madoguchi`` / ``sagyo``。"""
+    max_seconds: dict[str, float]
+    """モードごとの時間の上限（秒）。超えたら打ち切る。"""
+    reasoning_effort: str | None
+    """思考の強さ。``none`` で切る。thinking は使わない決まり。"""
+    tool_calls: ToolCallStyle
+    """道具の呼び出しを返事の JSON の中で受けるか、OpenAI 形式の tools を使うか。"""
+    repairs: tuple[str, ...]
+    """かける修復の名前（``dekimai.guard.repair.REPAIRS`` のキー）。"""
+    max_tools_shown: int
+    """作業モードで一度に見せる道具の数。"""
+    keep_alive: str | None = None
+    """Ollama にモデルを常駐させておく時間（例: ``"2h"``）。互換 API で効くかは未確認。"""
+    extra: dict[str, Any] = field(default_factory=dict)
+    """上に無い、モデル固有の値。"""
+
+    def max_tokens_for(self, mode: Mode) -> int:
+        """モードの出力上限を返す。"""
+        return self.max_tokens[mode]
+
+    def max_seconds_for(self, mode: Mode) -> float:
+        """モードの時間上限を返す。"""
+        return self.max_seconds[mode]
+
+
+@dataclass(frozen=True)
+class Settings:
+    """ハーネス全体の動かし方の設定。"""
+
+    data_dir: Path
+    """デキマイが動くと増えるデータの置き場所。リポジトリの外に置く。"""
+    model_config: Path
+    """使うモデル設定ファイルのパス。"""
+    poll_interval_seconds: float = 2.0
+    """郵便受けを見に行く間隔（暫定版の 2 秒を引き継ぐ）。"""
+    known_senders: tuple[str, ...] = ("muse", "owner")
+    """手紙を処理してよい差出人。これ以外は保留にする。"""
+    approvers: tuple[str, ...] = ("owner",)
+    """外に出る操作・取り返しのつかない操作を承認できる人。持ち主だけ。"""
+    name_dictionary: tuple[str, ...] = ()
+    """表記の検査に使う固有名詞の辞書。"""
+    morning_summary_at: str = "07:30"
+    """朝のまとめを兄に送る時刻（HH:MM、Mac のローカル時刻）。"""
+    max_tool_rounds: int = 6
+    """作業モードで道具を往復してよい回数（1 タスクあたり）。"""
+    max_retries: int = 2
+    """検査に落ちたときに差し戻す回数。"""
+
+    # ---- データの置き場所（data_dir の下に固定の名前で置く） ----
+    @property
+    def mailbox_in(self) -> Path:
+        return self.data_dir / "mailbox" / "in"
+
+    @property
+    def mailbox_out(self) -> Path:
+        return self.data_dir / "mailbox" / "out"
+
+    @property
+    def mailbox_done(self) -> Path:
+        return self.data_dir / "mailbox" / "done"
+
+    @property
+    def mailbox_held(self) -> Path:
+        """知らない差出人の手紙など、処理せず保留にした手紙の置き場所。"""
+        return self.data_dir / "mailbox" / "held"
+
+    @property
+    def memory_dir(self) -> Path:
+        return self.data_dir / "memory"
+
+    @property
+    def tasks_dir(self) -> Path:
+        return self.data_dir / "tasks"
+
+    @property
+    def confirm_dir(self) -> Path:
+        return self.data_dir / "confirm"
+
+    @property
+    def workspace_dir(self) -> Path:
+        """デキマイが読み書きしてよい唯一の場所。"""
+        return self.data_dir / "workspace"
+
+    @property
+    def logs_dir(self) -> Path:
+        return self.data_dir / "logs"
+
+    def data_dirs(self) -> list[Path]:
+        """``dekimai init-data`` で作るフォルダの一覧。"""
+        return [
+            self.mailbox_in,
+            self.mailbox_out,
+            self.mailbox_done,
+            self.mailbox_held,
+            self.memory_dir,
+            self.tasks_dir,
+            self.confirm_dir,
+            self.workspace_dir,
+            self.logs_dir,
+        ]
+
+
+def _read_toml(path: Path) -> dict[str, Any]:
+    try:
+        with path.open("rb") as f:
+            return tomllib.load(f)
+    except FileNotFoundError as e:
+        raise ConfigError(f"設定ファイルが見つかりません: {path}") from e
+    except tomllib.TOMLDecodeError as e:
+        raise ConfigError(f"設定ファイルを読めません: {path}: {e}") from e
+
+
+def _require(raw: dict[str, Any], key: str, path: Path) -> Any:
+    if key not in raw:
+        raise ConfigError(f"{path} に {key} がありません")
+    return raw[key]
+
+
+def load_model_config(path: Path) -> ModelConfig:
+    """モデル設定ファイル（TOML）を読む。"""
+    raw = _read_toml(path)
+    known = {
+        "name", "endpoint", "model", "context_limit", "max_tokens", "max_seconds",
+        "reasoning_effort", "tool_calls", "repairs", "max_tools_shown", "keep_alive",
+    }
+    tool_calls = raw.get("tool_calls", "in_reply_json")
+    if tool_calls not in ("in_reply_json", "native_tools"):
+        raise ConfigError(f"{path}: tool_calls は in_reply_json か native_tools です")
+    max_tokens = dict(_require(raw, "max_tokens", path))
+    max_seconds = dict(_require(raw, "max_seconds", path))
+    for table_name, table in (("max_tokens", max_tokens), ("max_seconds", max_seconds)):
+        for mode in ("madoguchi", "sagyo"):
+            if mode not in table:
+                raise ConfigError(f"{path}: {table_name} に {mode} がありません")
+    return ModelConfig(
+        name=raw.get("name", path.stem),
+        endpoint=_require(raw, "endpoint", path),
+        model=_require(raw, "model", path),
+        context_limit=raw.get("context_limit"),
+        max_tokens=max_tokens,
+        max_seconds=max_seconds,
+        reasoning_effort=raw.get("reasoning_effort"),
+        tool_calls=tool_calls,
+        repairs=tuple(raw.get("repairs", ())),
+        max_tools_shown=int(raw.get("max_tools_shown", 5)),
+        keep_alive=raw.get("keep_alive"),
+        extra={k: v for k, v in raw.items() if k not in known},
+    )
+
+
+def load_settings(path: Path = DEFAULT_SETTINGS_PATH, repo_root: Path | None = None) -> Settings:
+    """動かし方の設定ファイル（TOML）を読む。
+
+    ``model_config`` が相対パスなら、``repo_root``（省略時はこのパッケージの 1 つ上）から見る。
+    """
+    raw = _read_toml(path)
+    root = repo_root or Path(__file__).resolve().parent.parent
+    data_dir = Path(raw.get("data_dir", str(DEFAULT_DATA_DIR))).expanduser()
+    model_config = Path(_require(raw, "model_config", path)).expanduser()
+    if not model_config.is_absolute():
+        model_config = root / model_config
+    settings = Settings(
+        data_dir=data_dir,
+        model_config=model_config,
+        poll_interval_seconds=float(raw.get("poll_interval_seconds", 2.0)),
+        known_senders=tuple(raw.get("known_senders", ("muse", "owner"))),
+        approvers=tuple(raw.get("approvers", ("owner",))),
+        name_dictionary=tuple(raw.get("name_dictionary", ())),
+        morning_summary_at=raw.get("morning_summary_at", "07:30"),
+        max_tool_rounds=int(raw.get("max_tool_rounds", 6)),
+        max_retries=int(raw.get("max_retries", 2)),
+    )
+    if not set(settings.approvers) <= set(settings.known_senders):
+        raise ConfigError("approvers は known_senders に含まれている必要があります")
+    return settings

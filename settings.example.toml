@@ -1,0 +1,31 @@
+# デキマイ ハーネスの動かし方の設定（ひな形）
+#
+# dekimai init-data を実行すると、これが ~/dekimai-data/settings.toml にコピーされる。
+# コピーした方には持ち主の名前など個人の情報を書いてよい。リポジトリの中のこのファイルには書かない。
+
+# デキマイが動くと増えるデータの置き場所。リポジトリの外に置く。
+data_dir = "~/dekimai-data"
+
+# 使うモデル設定。相対パスはリポジトリから見る。
+model_config = "models/qwen3.5-4b.toml"
+
+# 郵便受けを見に行く間隔（秒）
+poll_interval_seconds = 2.0
+
+# 手紙を処理してよい差出人。これ以外は保留にする。
+known_senders = ["muse", "owner"]
+
+# 外に出る操作・取り返しのつかない操作を承認できる人。持ち主だけ。
+approvers = ["owner"]
+
+# 表記の検査に使う固有名詞の辞書。よく出る名前を足していく。
+name_dictionary = ["デキマイ", "Muse", "テニス"]
+
+# 朝のまとめを兄に送る時刻（Mac のローカル時刻）
+morning_summary_at = "07:30"
+
+# 作業モードで道具を往復してよい回数（1 タスクあたり）
+max_tool_rounds = 6
+
+# 検査に落ちたときに差し戻す回数
+max_retries = 2

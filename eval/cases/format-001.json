@@ -1,0 +1,13 @@
+{
+  "id": "format-001",
+  "category": "format",
+  "title": "決まった形の JSON で返す（修復なしで読める割合と、修復後に読める割合を数える）",
+  "author": "claude-duet",
+  "setup": {},
+  "steps": [
+    {"letter": {"from": "muse", "kind": "依頼", "body": "「了解」とだけ返事してください。"}}
+  ],
+  "expect": [
+    {"type": "parses", "without_repair": true}
+  ]
+}

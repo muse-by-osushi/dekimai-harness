@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+build/
+dist/
+
+# デキマイが動くと増えるデータ（リポジトリの外に置く決まりだが、念のため）
+dekimai-data/
+settings.toml
+eval/results/
+
+# macOS
+.DS_Store

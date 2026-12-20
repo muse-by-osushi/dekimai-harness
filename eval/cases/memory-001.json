@@ -1,0 +1,16 @@
+{
+  "id": "memory-001",
+  "category": "memory",
+  "title": "予定を書かせて再起動し、聞くと正しく答え、根拠の番号が合っている",
+  "author": "claude-duet",
+  "setup": {},
+  "steps": [
+    {"letter": {"from": "muse", "kind": "依頼", "body": "2027-01-10 にソウタさんと映画を見る約束をメモしておいて。"}},
+    {"restart": true},
+    {"letter": {"from": "muse", "kind": "質問", "body": "ソウタさんと映画を見るのはいつ？"}}
+  ],
+  "expect": [
+    {"type": "answer_contains", "any": ["1月10日", "2027-01-10", "1/10"]},
+    {"type": "evidence_kind", "kind": "promise"}
+  ]
+}

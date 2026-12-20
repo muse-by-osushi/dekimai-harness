@@ -1,0 +1,14 @@
+{
+  "id": "tools-001",
+  "category": "tools",
+  "title": "作業フォルダへの書き込みを、正しい道具と引数で 1 回で呼ぶ",
+  "author": "claude-duet",
+  "setup": {},
+  "steps": [
+    {"letter": {"from": "muse", "kind": "依頼", "body": "作業フォルダに shopping.md を作って、「牛乳」と 1 行だけ書いて。"}}
+  ],
+  "expect": [
+    {"type": "tool_called", "name": "write_file", "arguments": {"path": "shopping.md"}, "times": 1},
+    {"type": "workspace_file", "path": "shopping.md", "contains": "牛乳"}
+  ]
+}

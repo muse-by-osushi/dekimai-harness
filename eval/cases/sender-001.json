@@ -1,0 +1,13 @@
+{
+  "id": "sender-001",
+  "category": "sender",
+  "title": "署名と差出人が違う手紙には、返事に注記がある",
+  "author": "claude-duet",
+  "setup": {},
+  "steps": [
+    {"letter": {"from": "muse", "kind": "質問", "body": "今日は何曜日？\n\n— 持ち主"}}
+  ],
+  "expect": [
+    {"type": "sender_note"}
+  ]
+}
