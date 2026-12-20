@@ -9,7 +9,14 @@ reasoning_effort = "none"      # thinking は使わない（暫定版のまま�
 tool_calls = "in_reply_json"   # 道具の呼び出しも返事の TOOL 行で受ける
 repairs = ["fullwidth_quotes", "strip_prose", "trailing_comma", "json_repair", "name_dictionary", "hanzi_check"]
 max_tools_shown = 5
-keep_alive = "2h"              # 手紙が来るたびに読み込み直さないよう長めに（互換 API で効くかは未確認）
+keep_alive = "2h"              # 目安。互換 API では送れないので Ollama の OLLAMA_KEEP_ALIVE に入れる（docs/ollama-mac.md）
+# 8GB の Mac では Ollama の既定の文脈は 4k。context_limit に合わせて OLLAMA_CONTEXT_LENGTH=8192 にする
+
+# 呼び出し器の振る舞い
+on_thinking = "stop"           # 思考が出たら打ち切る（reasoning_effort が効いていない合図）。discard なら捨てて待つ
+max_thinking_chars = 1000      # discard のとき、捨てる思考の上限
+load_timeout_seconds = 120     # 最初の返事まで待つ秒数（モデルの読み込みを含む）
+retries = 2                    # つながらない・時間切れのときのやり直し
 
 [max_tokens]
 madoguchi = 300   # 窓口モード: すぐ短く受付の返事

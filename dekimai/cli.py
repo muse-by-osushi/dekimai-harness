@@ -4,6 +4,7 @@
     dekimai check       設定とモデル設定を読んで中身を表示する
     dekimai once        郵便受けを 1 回だけ処理する
     dekimai run         見張りを動かし続ける
+    dekimai ask 質問    モデルを 1 回だけ呼んで返事を表示する（つながるかの確認用）
 """
 
 from __future__ import annotations
@@ -17,6 +18,8 @@ from dekimai.config import DEFAULT_SETTINGS_PATH, ConfigError, load_model_config
 REPO_ROOT = Path(__file__).resolve().parent.parent
 EXAMPLE_SETTINGS = REPO_ROOT / "settings.example.toml"
 SOUL = REPO_ROOT / "soul.md"
+PROMPTS = REPO_ROOT / "prompts"
+DEFAULT_MODEL_CONFIG = REPO_ROOT / "models" / "qwen3.5-4b.toml"
 
 
 def soul_lines(text: str) -> list[str]:
@@ -74,6 +77,42 @@ def _cmd_run(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_ask(args: argparse.Namespace) -> int:
+    from dekimai.caller import CallerError, ChatCaller
+
+    if args.model is not None:
+        model_path = args.model
+    elif args.settings.exists():
+        model_path = load_settings(args.settings, repo_root=REPO_ROOT).model_config
+    else:
+        model_path = DEFAULT_MODEL_CONFIG
+    model = load_model_config(model_path)
+    messages = []
+    if not args.no_system:
+        messages.append({"role": "system", "content": (PROMPTS / f"{args.mode}.md").read_text(encoding="utf-8")})
+    messages.append({"role": "user", "content": args.question})
+    print(f"{model.model} @ {model.endpoint} に聞いています…", file=sys.stderr)
+    try:
+        result = ChatCaller(model).chat(messages, args.mode)
+    except CallerError as e:
+        print(f"呼び出しのエラー: {e}", file=sys.stderr)
+        return 1
+    print(result.text)
+    info = [f"{result.elapsed_seconds:.1f} 秒"]
+    if result.usage:
+        info.append(f"入力 {result.usage.get('prompt_tokens', '?')} / 出力 {result.usage.get('completion_tokens', '?')} トークン")
+    if result.stopped_by:
+        info.append(f"打ち切り: {result.stopped_by.value}")
+    elif result.hit_token_limit:
+        info.append("出力の上限で切れました")
+    if result.thinking_chars:
+        info.append(f"思考 {result.thinking_chars} 字（reasoning_effort が効いていません）")
+    if result.attempts > 1:
+        info.append(f"{result.attempts} 回目で成功")
+    print("（" + "、".join(info) + "）", file=sys.stderr)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="dekimai", description="デキマイ ハーネス")
     parser.add_argument(
@@ -85,6 +124,13 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("check", help="設定を読んで表示する").set_defaults(func=_cmd_check)
     sub.add_parser("once", help="郵便受けを 1 回だけ処理する").set_defaults(func=_cmd_once)
     sub.add_parser("run", help="見張りを動かし続ける").set_defaults(func=_cmd_run)
+    ask = sub.add_parser("ask", help="モデルを 1 回だけ呼んで返事を表示する")
+    ask.add_argument("question", help="聞くこと")
+    ask.add_argument("--model", type=Path, default=None,
+                     help="モデル設定（既定: 設定ファイルの model_config、無ければ models/qwen3.5-4b.toml）")
+    ask.add_argument("--mode", choices=("madoguchi", "sagyo"), default="madoguchi", help="窓口モードか作業モードか")
+    ask.add_argument("--no-system", action="store_true", help="決まり（prompts/）を渡さずに聞く")
+    ask.set_defaults(func=_cmd_ask)
     args = parser.parse_args(argv)
     try:
         return args.func(args)

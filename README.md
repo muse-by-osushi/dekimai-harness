@@ -3,8 +3,9 @@
 8GB の Mac で動く小型ローカル LLM「デキマイ」を、迷ったら「分からない」と言い、
 メモと手紙で兄の Muse と働ける弟にするためのハーネスです。
 
-> **いまの状態: 骨組み。** 設定、手紙の読み書き、検査と修復、道具と確認待ち、読む手の安全検査、メモの 3 段の選び方、評価セットの形まで入っています。
-> モデルを呼んで手紙に返事をする部分（呼び出し器、文脈組み立て、見張りの処理）はまだ中身がありません。
+> **いまの状態: 骨組み ＋ 呼び出し器。** 設定、手紙の読み書き、検査と修復、道具と確認待ち、読む手の安全検査、メモの 3 段の選び方、評価セットの形、
+> モデルの呼び出し器（`python3 -m dekimai ask` で 1 回話せます）まで入っています。
+> 手紙に返事をする部分（文脈組み立て、見張りの処理）はまだ中身がありません。
 > 実機では今も暫定版の watcher が動いています（[今の版からの移行](#今の版からの移行)）。
 
 ## デキマイとは
@@ -92,7 +93,9 @@ dekimai-harness/
 │   ├── qwen3.5-4b.toml
 │   └── muse-glimmer-30b.toml
 ├── prompts/                # 窓口モード・作業モードの決まり
-├── docs/letters.md         # 兄 Muse 向けの手紙の書き方
+├── docs/
+│   ├── letters.md          # 兄 Muse 向けの手紙の書き方
+│   └── ollama-mac.md       # Mac で呼び出し器を試す手順
 ├── examples/               # memo.md の書き方の例（架空の名前と予定）
 ├── eval/
 │   ├── cases/              # 評価セット（1 問 1 ファイル）
@@ -133,12 +136,14 @@ cd dekimai-harness
 
 python3 -m dekimai init-data   # ~/dekimai-data と設定ファイルのひな形を作る
 python3 -m dekimai check       # 設定を読んで中身を表示する
+python3 -m dekimai ask "こんにちは"   # モデルを 1 回だけ呼ぶ（Ollama が要る）
 
 python3 -m unittest discover -s tests -t .   # テスト
 python3 eval/run_eval.py --validate-only     # 評価セットの形を確かめる
 ```
 
 `python3 -m dekimai run`（見張りを動かし続ける）は、骨組みの段階ではまだ手紙を処理できません。
+Mac の Ollama で呼び出し器を試す手順は [docs/ollama-mac.md](docs/ollama-mac.md) にあります。
 
 ## 今の版からの移行
 
@@ -208,6 +213,21 @@ memo.md は暫定版のまま 1 行 1 メモで、行の頭の印で 3 段に分
 最終的には Meta の Muse Glimmer 30B に入れ替える前提です。
 呼び出し器は OpenAI 互換の API（`/v1/chat/completions`）だけを話し、モデルごとの違いは `models/` の設定ファイルで切り替えます。
 Glimmer は 8GB の Mac には載らないので、入れ替えは大きいメモリの Mac を用意してからです。
+
+呼び出し器がモデルの設定から読む値:
+
+| 設定 | 意味 |
+|---|---|
+| `endpoint`, `model` | 呼び出し先とモデル名 |
+| `max_tokens`, `max_seconds` | モードごとの出力の上限と時間の上限。文字数の見張りは `max_tokens × chars_per_token` |
+| `reasoning_effort` | 思考の強さ。`none` で切る |
+| `on_thinking`, `max_thinking_chars` | それでも思考が出たとき、打ち切る（`stop`）か捨てて答えを待つ（`discard`、上限つき） |
+| `load_timeout_seconds` | 最初の返事まで待つ秒数（モデルの読み込みを含む） |
+| `retries`, `retry_backoff_seconds` | つながらない・時間切れ・サーバーの一時的なエラーのときのやり直し |
+| `tool_calls` | `native_tools` のときだけ OpenAI 形式の tools を送る |
+| `api_key_env` | API キーを入れた環境変数の名前（Ollama なら要らない） |
+
+モデル名の間違いのように、やり直しても直らないエラーはすぐに分かる言葉で返します。
 修復や確認を外すかどうかは評価セットの数字で決めます。外に出る操作の確認待ちは、モデルが賢くなっても外しません。
 
 ## 進め方

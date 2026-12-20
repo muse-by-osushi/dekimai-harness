@@ -18,6 +18,8 @@ from pathlib import Path
 from typing import Any, Literal
 
 ToolCallStyle = Literal["in_reply_json", "native_tools"]
+ThinkingPolicy = Literal["stop", "discard"]
+"""思考が出てきたときの扱い。stop はその場で打ち切る、discard は捨てて答えを待つ。"""
 Mode = Literal["madoguchi", "sagyo"]
 """窓口モード（すぐ短く受付の返事）と作業モード（タスク単位で道具を使う）。"""
 
@@ -57,7 +59,27 @@ class ModelConfig:
     max_tools_shown: int
     """作業モードで一度に見せる道具の数。"""
     keep_alive: str | None = None
-    """Ollama にモデルを常駐させておく時間（例: ``"2h"``）。互換 API で効くかは未確認。"""
+    """Ollama にモデルを常駐させておく時間（例: ``"2h"``）。
+
+    OpenAI 互換 API の説明には keep_alive が無いので、呼び出し器は送らない。
+    Ollama 側の環境変数 ``OLLAMA_KEEP_ALIVE`` に同じ値を入れる目安として残す（docs/ollama-mac.md）。
+    """
+    on_thinking: ThinkingPolicy = "stop"
+    """思考（``reasoning`` の欄や ``<think>`` の中身）が出てきたときの扱い。"""
+    max_thinking_chars: int = 1000
+    """on_thinking が discard のとき、捨てる思考がこの字数を超えたら打ち切る。"""
+    load_timeout_seconds: float = 120.0
+    """最初の返事（ヘッダー）が来るまで待つ秒数。モデルの読み込みを含むので長め。"""
+    retries: int = 2
+    """つながらない・時間切れ・サーバーの一時的なエラーのときにやり直す回数。"""
+    retry_backoff_seconds: float = 1.0
+    """やり直しの前に待つ秒数（回ごとに 2 倍）。"""
+    chars_per_token: float = 4.0
+    """長さの見張り（文字数）の上限を、出力の上限トークン数 × これで決める。"""
+    expect_japanese: bool = True
+    """日本語で返すはずか（英語の割合が高ければ打ち切る）。"""
+    api_key_env: str | None = None
+    """API キーを入れた環境変数の名前。Ollama のようにキーが要らないなら書かない。"""
     extra: dict[str, Any] = field(default_factory=dict)
     """上に無い、モデル固有の値。"""
 
@@ -68,6 +90,10 @@ class ModelConfig:
     def max_seconds_for(self, mode: Mode) -> float:
         """モードの時間上限を返す。"""
         return self.max_seconds[mode]
+
+    def max_chars_for(self, mode: Mode) -> int:
+        """モードの文字数の上限（長さの見張り用）を返す。"""
+        return int(self.max_tokens[mode] * self.chars_per_token)
 
 
 @dataclass(frozen=True)
@@ -169,10 +195,15 @@ def load_model_config(path: Path) -> ModelConfig:
     known = {
         "name", "endpoint", "model", "context_limit", "max_tokens", "max_seconds",
         "reasoning_effort", "tool_calls", "repairs", "max_tools_shown", "keep_alive",
+        "on_thinking", "max_thinking_chars", "load_timeout_seconds", "retries",
+        "retry_backoff_seconds", "chars_per_token", "expect_japanese", "api_key_env",
     }
     tool_calls = raw.get("tool_calls", "in_reply_json")
     if tool_calls not in ("in_reply_json", "native_tools"):
         raise ConfigError(f"{path}: tool_calls は in_reply_json か native_tools です")
+    on_thinking = raw.get("on_thinking", "stop")
+    if on_thinking not in ("stop", "discard"):
+        raise ConfigError(f"{path}: on_thinking は stop か discard です")
     max_tokens = dict(_require(raw, "max_tokens", path))
     max_seconds = dict(_require(raw, "max_seconds", path))
     for table_name, table in (("max_tokens", max_tokens), ("max_seconds", max_seconds)):
@@ -191,6 +222,14 @@ def load_model_config(path: Path) -> ModelConfig:
         repairs=tuple(raw.get("repairs", ())),
         max_tools_shown=int(raw.get("max_tools_shown", 5)),
         keep_alive=raw.get("keep_alive"),
+        on_thinking=on_thinking,
+        max_thinking_chars=int(raw.get("max_thinking_chars", 1000)),
+        load_timeout_seconds=float(raw.get("load_timeout_seconds", 120.0)),
+        retries=int(raw.get("retries", 2)),
+        retry_backoff_seconds=float(raw.get("retry_backoff_seconds", 1.0)),
+        chars_per_token=float(raw.get("chars_per_token", 4.0)),
+        expect_japanese=bool(raw.get("expect_japanese", True)),
+        api_key_env=raw.get("api_key_env"),
         extra={k: v for k, v in raw.items() if k not in known},
     )
 

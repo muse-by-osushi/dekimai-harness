@@ -28,6 +28,8 @@ class StopReason(str, Enum):
     REPEATED_WORD = "repeated_word"
     REPEATED_SENTENCE = "repeated_sentence"
     WRONG_LANGUAGE = "wrong_language"
+    THINKING = "thinking"
+    """思考が出てきた（on_thinking=stop）か、捨てる思考が上限を超えた。"""
 
 
 _WORD_RE = re.compile(r"[A-Za-z]+")

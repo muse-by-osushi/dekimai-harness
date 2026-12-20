@@ -9,6 +9,8 @@ model = "Muse-Glimmer-30B"
 tool_calls = "native_tools"   # OpenAI 形式の tools をそのまま使う
 repairs = ["strip_prose", "trailing_comma"]
 max_tools_shown = 12
+on_thinking = "stop"   # thinking は使わない。思考の欄が来たら打ち切る
+load_timeout_seconds = 300   # 30B は読み込みに時間がかかる見込み（仮）
 
 [max_tokens]
 madoguchi = 300
