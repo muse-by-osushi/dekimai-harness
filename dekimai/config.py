@@ -51,7 +51,7 @@ class ModelConfig:
     reasoning_effort: str | None
     """思考の強さ。``none`` で切る。thinking は使わない決まり。"""
     tool_calls: ToolCallStyle
-    """道具の呼び出しを返事の JSON の中で受けるか、OpenAI 形式の tools を使うか。"""
+    """道具の呼び出しを返事の TOOL 行で受けるか（in_reply_json）、OpenAI 形式の tools を使うか（native_tools）。"""
     repairs: tuple[str, ...]
     """かける修復の名前（``dekimai.guard.repair.REPAIRS`` のキー）。"""
     max_tools_shown: int
