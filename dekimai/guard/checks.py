@@ -71,8 +71,8 @@ def _script(ch: str) -> str:
     """語の切れ目を見るための文字の種類（カタカナ、英数字、それ以外）。"""
     if "\u30a0" <= ch <= "\u30ff" or ch == "ー":
         return "katakana"
-    if ch.isascii() and ch.isalnum():
-        return "ascii"
+    if ch.isascii() and (ch.isalnum() or ch == "_"):
+        return "ascii"  # 道具の名前（ask_muse）も 1 語とみなす
     return ""
 
 

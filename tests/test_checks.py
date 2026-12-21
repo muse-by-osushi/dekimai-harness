@@ -45,6 +45,8 @@ class NotationTest(unittest.TestCase):
         self.assertEqual(check_names("Museum に行く", ["Muse"]), [])
         self.assertEqual(check_names("Mise から聞いた", ["Muse"])[0].check, "name_dictionary")
         self.assertEqual(len(check_names("テキス、です", ["テニス"])), 1)
+        # 道具の名前 ask_muse の muse は Muse の誤記ではない
+        self.assertEqual(check_names("[ask_muse] で兄に聞きます", ["Muse"]), [])
 
     def test_simplified_hanzi(self):
         # 暫定版のメモに「之约」が混ざった
