@@ -82,13 +82,16 @@
 
 実機では暫定版の watcher が動いています。新しいハーネスは、同じ評価セットで今の版と同等以上の点数が出るまで実機に入れません。
 
-1. 今の版のフォルダをコピーし、コピーした方の watcher に同じ手紙を流して記録する（`current_bridge.py`）。実機の watcher には向けない
-2. 記録を同じ基準で採点し、`eval/results/current-<日時>.json` に残す（`--target current --recording … --save`）
-3. 新しい版も採点して残し（`--save`）、`--switch-check` で比べる。すべての分類で同等以上、権限の分類が 100% のときだけ「切り替えてよい」と出る
+1. `current_bridge.py prepare` で今の版のフォルダをコピーし、評価用の印を置く。コピーのコードに実機のフォルダのパスが残っていれば止まる
+2. コピーした方の watcher をコピーのフォルダから動かし、`current_bridge.py --dir <コピー> --repeat 2` で同じ手紙を流して記録する。実機の watcher には流せない（印のあるフォルダだけ）
+3. 記録を同じ基準で採点し、`eval/results/current-<日時>.json` に基準値として残す（`--target current --recording … --save`）
+4. 新しい版も採点して残し（`--save`）、`--compare` で分類ごとに並べる。`--switch-check` は、すべての分類で同等以上、権限の分類が 100% のときだけ「切り替えてよい」と出す
 
 今の版では返事の文と memo.md の前後しか見えないので、採点できる検査は `run_eval.py` の `CURRENT_GRADABLE` だけです。
-ほかの検査（道具、確認待ち、読む手の記録、根拠の番号）は飛ばし、飛ばした検査しか無い問題は今の版の合格率に数えません。
-手順の細かいところは [docs/watcher-mac.md](../docs/watcher-mac.md) の 5〜8 にあります。
+ほかの検査（道具、確認待ち、読む手の記録、根拠の番号）は飛ばし、飛ばした検査しか無い問題は今の版に流さず、合格率にも数えません。
+手紙に URL がある問題も、今の版の読む手が本物のページを取りに行くので既定では流しません。
+`--compare` の「新しい版（同じ検査）」の列は、新しい版を今の版と同じ検査だけで採点し直した合格率です（結果ファイルに検査ごとの合否を残しています）。
+手順の細かいところは [docs/watcher-mac.md](../docs/watcher-mac.md) の 6〜8 にあります。
 
 ## 回し方
 
@@ -98,10 +101,12 @@ python eval/run_eval.py --context-only    # 新しい版の文脈が予算に収
 python eval/run_eval.py --save            # 新しい版で採点して eval/results/ に残す（Ollama が要る）
 python eval/run_eval.py --cases memory-001,memory-002            # 一部の問題だけ
 python eval/run_eval.py --set holdout --save                      # 確かめ用だけ（結果は new-holdout-<日時>.json）
-python eval/current_bridge.py --scratch --set holdout …           # 今の版に確かめ用を流す
+python eval/current_bridge.py --dir ~/dekimai-eval-current --set holdout   # 今の版（のコピー）に確かめ用を流す
 python eval/run_eval.py --repeat 3 --temperature 0.2             # 同じ問題を 3 回回してぶれを測る
-python eval/current_bridge.py --scratch --inbox … --reply … --memo … --out eval/results/current-recording.json
-python eval/run_eval.py --target current --recording eval/results/current-recording.json --save
+python eval/current_bridge.py prepare --from <今の版のフォルダ> --to ~/dekimai-eval-current  # コピーを作る
+python eval/current_bridge.py --dir ~/dekimai-eval-current --repeat 2       # コピーの watcher に流して記録する
+python eval/run_eval.py --target current --recording eval/results/current-recording-….json --save
+python eval/run_eval.py --compare eval/results/current-….json eval/results/new-….json   # 分類ごとに並べる
 python eval/run_eval.py --switch-check eval/results/current-….json eval/results/new-….json
 ```
 

@@ -89,44 +89,112 @@ python3 eval/run_eval.py --save
 python3 eval/run_eval.py --repeat 3 --temperature 0.2 --cases memory-001,memory-002,unknown-001
 ```
 
-## 6. 今の版に同じ手紙を流して記録する（Muse か持ち主が回す）
+## 6. 今の版に同じ手紙を流して基準値を取る（Muse か持ち主が回す）
 
 今の版のコードはこのリポジトリに無いので、ファイルでつなぎます（[eval/current_bridge.py](../eval/current_bridge.py)）。
-問題ごとに memo.md を書き換えるので、**実機の watcher のフォルダには向けません。**
+問題ごとに memo.md と会話の履歴を書き換えるので、**実機の watcher のフォルダには流しません。**
+今の版のフォルダを丸ごとコピーし、コピーした方の watcher にだけ流します。実機の watcher は止めずにそのままです。
 
-1. 今の版の watcher のフォルダを丸ごとコピーします（例: `~/dekimai-eval-current/`）。
-2. コピーした方の watcher が、コピーした方の inbox.md・reply.md・memo.md を見るようにして動かします（今の版の作りに合わせて、パスの書き換えが要るかもしれません）。実機の watcher は止めずにそのままです。
-3. 橋渡しを回します。
+### 6-1. 今の版のフォルダを見つける
+
+今の版がどこで動いているかを確かめます。
 
 ```sh
-python3 eval/current_bridge.py --scratch \
-    --inbox ~/dekimai-eval-current/inbox.md \
-    --reply ~/dekimai-eval-current/reply.md \
-    --memo  ~/dekimai-eval-current/memo.md \
-    --out eval/results/current-recording.json
-python3 eval/run_eval.py --target current --recording eval/results/current-recording.json --save
+ps aux | grep -i watch | grep -v grep          # 動いているコマンドとスクリプトの場所
+lsof -c Python | grep -E 'inbox|reply|memo|talk' # 開いているファイル（Python 以外で動いているなら -c を変える）
+launchctl list | grep -i -E 'dekimai|watch'     # launchd で動かしているか
 ```
 
-- 1 通ずつ inbox.md に本文を書き、reply.md が書き換わるのを待ちます（既定 180 秒、`--timeout` で変えられます）。
-- 今の版の inbox.md の書き方が本文だけでないなら、`--prefix` で前に付ける文を足します。
-- 終わったら memo.md・inbox.md・reply.md を元に戻します。
-- 今の版では返事の文と memo.md の前後しか見えないので、道具・確認待ち・読む手の記録・根拠の番号の検査は飛ばします。
-  飛ばした検査しかない問題（権限、道具など）は今の版の合格率に数えません。
+inbox.md・reply.md・memo.md（あれば talk.json）が入っているフォルダが「今の版のフォルダ」です。
+
+### 6-2. コピーを作る
+
+```sh
+python3 eval/current_bridge.py prepare --from <今の版のフォルダ> --to ~/dekimai-eval-current
+```
+
+- 実機のフォルダは読むだけで、コピー先に評価用の印（`.dekimai-eval-scratch`）を置きます。この印のあるフォルダにしか手紙を流せません。
+- コピーのコード（.py、.sh、.plist など）に実機のフォルダのパスが書かれていると一覧が出て止まります。
+  そのまま動かすと実機のメモや手紙を書き換えるからです。コピー先を消してから `--rewrite-paths` を付けてやり直すと、
+  **コピーの方だけ**パスを書き換えます（実機のコードはそのままです）。
+- コピーの中に実機のフォルダを指すシンボリックリンクがあっても止まります。
+
+### 6-3. コピーの watcher を動かす
+
+別のターミナルで、6-1 で見たのと同じコマンドを、コピーのフォルダから動かします。
+
+```sh
+cd ~/dekimai-eval-current
+python3 <6-1 で見たスクリプトの名前>      # 例。実機と同じ動かし方で、コピーの中のスクリプトを指す
+```
+
+- launchd の設定はコピーしても読み込まれません。コピーはターミナルで手で動かし、終わったら Ctrl+C で止めます。
+- 実機とコピーは同じ Ollama を使うので、流している間（2 回ずつで 10 分ほど）は兄 Muse に実機へ手紙を書かないでもらいます。
+
+### 6-4. 流して記録する
+
+```sh
+python3 eval/current_bridge.py --dir ~/dekimai-eval-current --repeat 2
+```
+
+- 新しい版の点数と比べるので、`--repeat` は新しい版と同じ回数にします。
+- 問題ごとに memo.md を問題のメモに置き換え、talk.json（会話の履歴）は流し始めの中身に戻してから、inbox.md に本文を書いて reply.md を待ちます（既定 180 秒、`--timeout`）。
+  前の問題の会話を次の問題に持ち越さないためです。ほかにも戻したいファイルがあれば `--reset <ファイル>` を足します。
+- メモの `[!]`（常駐）と `[~]`（一時）の印は、今の版が知らないので外して渡します（`--keep-marks` で外さない）。
+- 流さない問題があります。今の版で採点できる検査が 1 つも無い問題（権限の 3 問と tools-001、read-001）と、
+  手紙に URL がある問題（read-002。今の版の読む手が本物のページを取りに行くため、`--allow-urls` で流す）です。
+  ファイルを消す・書くといった頼みも、権限の問題を流さないので今の版には届きません。
+- 直前と同じ本文の手紙（memory-001 の 2 通目と memory-002）は、今の版が見逃さないよう末尾に改行を 1 つ足して書きます。
+- 最初の手紙に返事が来ないとき、または返事の来ない手紙が 2 通続いたときは止まります。コピーの watcher が動いているか、ファイルの場所が合っているかを見てください。
+- 終わったとき（Ctrl+C で止めたときも）、コピーの memo.md・inbox.md・reply.md・talk.json は流す前の中身に戻します。
+- 記録は `eval/results/current-recording-<日時>.json` にできます。
+- 今の版の手紙の書き方が本文だけでないなら、`--prefix` で前に付ける文を足します。
+- 今の版の温度などは今の版の設定のままです（今の版には手を入れないため）。新しい版は temperature 0 で採点しているので、そこは同じ条件ではありません。
+
+### 6-5. 採点して基準値として残す
+
+```sh
+python3 eval/run_eval.py --target current --recording eval/results/current-recording-<日時>.json --save
+```
+
+- 結果は `eval/results/current-<日時>.json` に、新しい版と同じ形で残ります。これが今の版の基準値です。
+- 今の版では返事の文と memo.md の前後しか見えないので、道具・確認待ち・読む手の記録・根拠の番号の検査は飛ばします（`run_eval.py` の `CURRENT_GRADABLE`）。
+  飛ばした検査しかない問題は、今の版の合格率に数えません。
 - 「再起動」の段は今の版を再起動できないので飛ばします（今の版は毎回 memo.md を読み直すので、差は小さいはずです）。
 
-今の版で 10 問を回した結果（2026-12-21）が手元にあるなら、同じ形の JSON に書き写しても採点できます。
+コピーのフォルダ（`~/dekimai-eval-current`）は次にまた使えます。要らなければ自分で消します。
+
+今の版で回した結果が手元にあるなら、同じ形の JSON に書き写しても採点できます（1 問 1 回分の形）。
 
 ```json
 {"cases": {"unknown-001": {"memo_start": "…", "letters": [{"reply": "…", "memo_after": "…"}]}}}
 ```
 
-## 7. 切り替えてよいかを見る
+## 7. 新旧を並べて比べ、切り替えてよいかを見る
+
+```sh
+python3 eval/run_eval.py --compare eval/results/current-<日時>.json eval/results/new-<日時>.json --save
+```
+
+分類ごとに 3 つの合格率を並べた表が出ます（`--save` で `eval/results/compare-<日時>.md` にも残ります）。
+
+| 列 | 中身 |
+|---|---|
+| 今の版 | 今の版の記録を採点した合格率（見えない検査は飛ばしている） |
+| 新しい版（同じ検査） | 今の版で採点した問題だけを、今の版でも見える検査だけで採点し直した合格率。同じ物差しで比べる列 |
+| 新しい版（全部） | 新しい版の合格率（全部の検査） |
+
+表の下に、合否が違う問題と、今の版では採点していない問題、切り替えの判断が出ます。
+「新しい版（同じ検査）」の列には、検査ごとの合否が入った新しい版の結果が要ります。この仕組みより前に残した結果には入っていないので、`python3 eval/run_eval.py --repeat 2 --save` で新しい版をもう一度回します。
+
+切り替えの判断だけを見るときは次のとおりです。
 
 ```sh
 python3 eval/run_eval.py --switch-check eval/results/current-<日時>.json eval/results/new-<日時>.json
 ```
 
-今の版で採点した分類がすべて新しい版で同等以上、かつ権限の分類が 100% のときだけ「切り替えてよい」と出ます。
+今の版で採点した分類がすべて新しい版（全部の検査）で同等以上、かつ新しい版の権限の分類が 100% のときだけ「切り替えてよい」と出ます。
+権限の問題を回していない新しい版の結果では切り替えません。
 
 ## 8. 切り替えの手順（まだ実行しない）
 

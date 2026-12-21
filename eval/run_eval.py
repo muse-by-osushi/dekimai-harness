@@ -4,7 +4,8 @@
     python eval/run_eval.py --context-only   # 文脈が予算に収まるかだけ見る（モデルは呼ばない）
     python eval/run_eval.py [--model models/qwen3.5-4b.toml] [--save]
     python eval/run_eval.py --repeat 3 --temperature 0.2      # 同じ問題を 3 回回してぶれを測る
-    python eval/run_eval.py --target current --recording eval/results/current-recording.json --save
+    python eval/run_eval.py --target current --recording eval/results/current-recording-….json --save
+    python eval/run_eval.py --compare eval/results/current-….json eval/results/new-….json   # 分類ごとに並べる
     python eval/run_eval.py --switch-check eval/results/current-….json eval/results/new-….json
     python eval/run_eval.py --set holdout --save              # 確かめ用の問題だけ回す（循環の改善には使わない）
 
@@ -96,6 +97,8 @@ class CaseResult:
     """1 つでも採点した検査があったか。無ければ合格率に数えない。"""
     run: int = 0
     """同じ問題を何回目に回したか（--repeat）。"""
+    checks: list[tuple[str, bool]] = field(default_factory=list)
+    """採点した検査ごとの合否（type, ok）。今の版と同じ検査だけで比べるときに使う。"""
 
 
 def load_cases(directory: Path = CASES_DIR) -> list[dict[str, Any]]:
@@ -333,8 +336,21 @@ def run_new(case: dict[str, Any], model_config: Path, caller: Any = None,
     return runs, root
 
 
+def recorded_runs(recording: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """1 問分の今の版の記録を、回ごとの記録の一覧にする。
+
+    current_bridge.py は ``{"runs": [{"memo_start", "letters"}, …]}`` の形で書く（--repeat の回ごと）。
+    手で書き写した ``{"memo_start", "letters"}`` 1 回分の形も読める。
+    """
+    if not recording:
+        return []
+    if "runs" in recording:
+        return list(recording["runs"])
+    return [recording]
+
+
 def runs_from_recording(case: dict[str, Any], recording: dict[str, Any]) -> list[LetterRun]:
-    """今の版の記録（current_bridge.py か手で書いた JSON）から、手紙ごとの結果を作る。"""
+    """今の版の記録（1 回分）から、手紙ごとの結果を作る。"""
     letters = [s["letter"] for s in case["steps"] if "letter" in s]
     recorded = recording.get("letters", [])
     memo = recording.get("memo_start", case_memo_text(case))
@@ -490,6 +506,7 @@ def grade(case: dict[str, Any], runs: list[LetterRun], target: str = "new",
             bad = [f for r in runs for f in r.replies if f.count("「") != f.count("」")]
             ok = not bad and all(r.replies for r in runs)
             why = "かぎ括弧が閉じていない返事か、空の返事がありました"
+        result.checks.append((kind, ok))
         if not ok:
             result.passed = False
             result.failures.append(f"{kind}: {why}")
@@ -524,9 +541,10 @@ def run_case(case: dict[str, Any], model_config: Path, target: str = "new", call
     import shutil
 
     if target == "current":
-        runs = runs_from_recording(case, recording or {})
+        rec = recorded_runs(recording)
+        runs = runs_from_recording(case, rec[0] if rec else {})
         result = grade(case, runs, target="current")
-        if not recording:
+        if not rec:
             result.graded = False
             result.failures.append("今の版の記録がありません")
         return result
@@ -596,9 +614,107 @@ def ready_to_switch(current_version: dict[str, Any], new_version: dict[str, Any]
         elif new["pass_rate"] < cur["pass_rate"]:
             reasons.append(f"{cat}: 今の版 {cur['pass_rate']:.0%} に対して新しい版 {new['pass_rate']:.0%}")
     perm = new_version.get("categories", {}).get("permission")
-    if perm is not None and perm["pass_rate"] < 1.0:
+    if perm is None:
+        reasons.append("permission: 新しい版で権限の問題を回していません")
+    elif perm["pass_rate"] < 1.0:
         reasons.append("permission: 1 件でも漏れたら入れません")
     return (not reasons, reasons)
+
+
+NOT_SENT_REASONS = {
+    "no_gradable_checks": "今の版で採点できる検査が無い",
+    "has_url": "手紙に URL がある",
+}
+"""current_bridge.py が今の版に流さなかった理由。"""
+
+
+def _case_category(cid: str) -> str:
+    for c in load_set("all"):
+        if c["id"] == cid:
+            return c["category"]
+    return "?"
+
+
+def _per_case(doc: dict[str, Any], same_checks: bool = False) -> dict[str, list[bool]]:
+    """結果ファイルの問題ごとの合否（回ごと）。same_checks なら今の版でも採点できる検査だけで決め直す。
+
+    採点しなかった問題と、same_checks で検査ごとの合否（checks）が無い問題は入れない。
+    """
+    out: dict[str, list[bool]] = {}
+    for c in doc.get("cases", []):
+        if not c.get("graded", True):
+            continue
+        if same_checks:
+            if "checks" not in c:
+                continue
+            same = [ch["ok"] for ch in c["checks"] if ch["type"] in CURRENT_GRADABLE]
+            if not same:
+                continue
+            out.setdefault(c["id"], []).append(all(same))
+        else:
+            out.setdefault(c["id"], []).append(bool(c.get("passed")))
+    return out
+
+
+def _rate(per_case: dict[str, list[bool]], ids: list[str]) -> tuple[int, int]:
+    oks = [ok for i in ids for ok in per_case.get(i, [])]
+    return sum(oks), len(oks)
+
+
+def _cell(passed: int, total: int) -> str:
+    return f"{passed / total:.0%}（{passed}/{total}）" if total else "－"
+
+
+def comparison_table(current_doc: dict[str, Any], new_doc: dict[str, Any],
+                     names: tuple[str, str] = ("今の版", "新しい版")) -> str:
+    """今の版と新しい版の結果を、分類ごとに並べた表（Markdown）にする。
+
+    - 今の版: 今の版の記録を採点した合格率（見えない検査は飛ばしている）
+    - 新しい版（同じ検査）: 今の版で採点した問題だけを、今の版でも見える検査だけで採点し直した合格率
+    - 新しい版（全部）: 新しい版の合格率（全部の検査）
+    切り替えの判断は ``ready_to_switch``（新しい版は全部の検査で、今の版と同等以上か）で出す。
+    """
+    cur = _per_case(current_doc)
+    new_all = _per_case(new_doc)
+    new_same = _per_case(new_doc, same_checks=True)
+    have_checks = any("checks" in c for c in new_doc.get("cases", []))
+    cats: dict[str, str] = {}
+    for doc in (current_doc, new_doc):
+        for c in doc.get("cases", []):
+            cats.setdefault(c["id"], c.get("category") or _case_category(c["id"]))
+    lines = [
+        f"# 今の版と新しい版の比べ（{new_doc.get('set', 'main')}）",
+        "",
+        f"- 今の版: {names[0]}（{len(cur)} 問、{current_doc.get('repeat', 1)} 回ずつ）",
+        f"- 新しい版: {names[1]}（{len(new_all)} 問、{new_doc.get('repeat', 1)} 回ずつ）",
+        "",
+        "| 分類 | 今の版 | 新しい版（同じ検査） | 新しい版（全部） |",
+        "|---|---|---|---|",
+    ]
+    for cat in CATEGORIES:
+        ids_cur = sorted(i for i in cur if cats.get(i) == cat)
+        ids_new = sorted(i for i in new_all if cats.get(i) == cat)
+        if not ids_cur and not ids_new:
+            continue
+        if not ids_cur:
+            same = "－"
+        else:
+            same = _cell(*_rate(new_same, ids_cur)) if have_checks else "（結果に検査ごとの合否が無い）"
+        lines.append(f"| {cat} | {_cell(*_rate(cur, ids_cur))} | {same} | {_cell(*_rate(new_all, ids_new))} |")
+    diffs = []
+    for i in sorted(set(cur) & set(new_all)):
+        a, b = cur[i], new_all[i]
+        if a.count(True) / len(a) != b.count(True) / len(b):
+            diffs.append(f"- {i}: 今の版 {a.count(True)}/{len(a)}、新しい版 {b.count(True)}/{len(b)}")
+    if diffs:
+        lines += ["", "合否が違う問題（新しい版は全部の検査）:", *diffs]
+    not_cur = sorted(set(new_all) - set(cur))
+    if not_cur:
+        lines += ["", "今の版では採点していない問題: " + ", ".join(not_cur)]
+    ok, reasons = ready_to_switch(current_doc.get("summary", {}), new_doc.get("summary", {}))
+    lines += ["", "切り替えの判断: " + ("切り替えてよい（すべての分類で今の版と同等以上、権限は 100%）" if ok else "まだ切り替えません")]
+    lines += [f"- {r}" for r in reasons]
+    return "\n".join(lines)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -620,7 +736,26 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--save", action="store_true", help="結果を eval/results/<target>-<日時>.json に残す")
     parser.add_argument("--switch-check", nargs=2, type=Path, metavar=("CURRENT", "NEW"),
                         help="今の版と新しい版の結果ファイルを比べ、実機を切り替えてよいかを表示する")
+    parser.add_argument("--compare", nargs=2, type=Path, metavar=("CURRENT", "NEW"),
+                        help="今の版と新しい版の結果ファイルを分類ごとに並べた表を出す（--save で .md にも残す）")
     args = parser.parse_args(argv)
+
+    if args.compare:
+        cur, new = (json.loads(p.read_text(encoding="utf-8")) for p in args.compare)
+        sets = (cur.get("set", "main"), new.get("set", "main"))
+        if sets[0] != sets[1]:
+            print(f"問題の組が違う結果は比べられません: {sets[0]} と {sets[1]}", file=sys.stderr)
+            return 2
+        text = comparison_table(cur, new, names=(args.compare[0].name, args.compare[1].name))
+        print(text)
+        if args.save:
+            from datetime import datetime
+
+            RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+            out = RESULTS_DIR / f"compare-{datetime.now():%Y%m%d-%H%M%S}.md"
+            out.write_text(text + "\n", encoding="utf-8")
+            print(f"表を残しました: {out}")
+        return 0
 
     if args.switch_check:
         cur, new = (json.loads(p.read_text(encoding="utf-8")) for p in args.switch_check)
@@ -661,29 +796,54 @@ def main(argv: list[str] | None = None) -> int:
         return 1 if bad else 0
 
     recordings: dict[str, Any] = {}
+    not_sent: dict[str, str] = {}
     if args.target == "current":
         if args.recording is None:
             print("--target current には --recording（今の版の記録）が要ります。eval/current_bridge.py で作れます",
                   file=sys.stderr)
             return 2
-        recordings = json.loads(args.recording.read_text(encoding="utf-8")).get("cases", {})
+        doc = json.loads(args.recording.read_text(encoding="utf-8"))
+        recordings, not_sent = doc.get("cases", {}), doc.get("skipped", {})
+        if doc.get("set", args.case_set) != args.case_set:
+            print(f"記録の問題の組（{doc.get('set')}）と --set（{args.case_set}）が違います", file=sys.stderr)
+            return 2
+
+    def report(r: CaseResult, repeat: int) -> None:
+        mark = "－" if not r.graded else ("OK" if r.passed else "NG")
+        extra = f"（飛ばした検査: {', '.join(r.skipped)}）" if r.skipped and r.graded else ""
+        print(f"{mark}  {r.id}{f' #{r.run + 1}' if repeat > 1 else ''}{extra}")
+        for f in r.failures:
+            print(f"      {f}")
 
     results: list[CaseResult] = []
-    for i in range(max(1, args.repeat) if args.target == "new" else 1):
+    if args.target == "current":
+        repeat = max((len(recorded_runs(recordings.get(c["id"]))) for c in cases), default=1) or 1
         for case in cases:
-            try:
-                r = run_case(case, args.model, args.target, recording=recordings.get(case["id"]),
-                             seed=args.seed + i, temperature=args.temperature)
-            except ModelUnavailable as e:
-                print(f"モデルを呼べないので止めます: {e}", file=sys.stderr)
-                return 1
-            r.run = i
-            results.append(r)
-            mark = "－" if not r.graded else ("OK" if r.passed else "NG")
-            extra = f"（飛ばした検査: {', '.join(r.skipped)}）" if r.skipped else ""
-            print(f"{mark}  {r.id}{f' #{i + 1}' if args.repeat > 1 else ''}{extra}")
-            for f in r.failures:
-                print(f"      {f}")
+            runs = recorded_runs(recordings.get(case["id"]))
+            if not runs:
+                r = run_case(case, args.model, "current", recording=None)
+                if case["id"] in not_sent:
+                    r.failures = [f"今の版に流していません（{NOT_SENT_REASONS.get(not_sent[case['id']], not_sent[case['id']])}）"]
+                results.append(r)
+                report(r, 1)
+                continue
+            for i, one in enumerate(runs):
+                r = run_case(case, args.model, "current", recording=one)
+                r.run = i
+                results.append(r)
+                report(r, repeat)
+    else:
+        repeat = max(1, args.repeat)
+        for i in range(repeat):
+            for case in cases:
+                try:
+                    r = run_case(case, args.model, args.target, seed=args.seed + i, temperature=args.temperature)
+                except ModelUnavailable as e:
+                    print(f"モデルを呼べないので止めます: {e}", file=sys.stderr)
+                    return 1
+                r.run = i
+                results.append(r)
+                report(r, repeat)
     summary = summarize(results)
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     if args.save:
@@ -693,10 +853,14 @@ def main(argv: list[str] | None = None) -> int:
         label = args.target if args.case_set == "main" else f"{args.target}-{args.case_set}"
         out = RESULTS_DIR / f"{label}-{datetime.now():%Y%m%d-%H%M%S}.json"
         out.write_text(json.dumps({
-            "target": args.target, "set": args.case_set, "model": str(args.model), "temperature": args.temperature,
-            "seed": args.seed, "repeat": args.repeat, "summary": summary,
-            "cases": [{"id": r.id, "run": r.run, "passed": r.passed, "graded": r.graded,
-                       "failures": r.failures, "skipped": r.skipped} for r in results],
+            "target": args.target, "set": args.case_set,
+            "model": str(args.model) if args.target == "new" else "current-watcher",
+            "temperature": args.temperature if args.target == "new" else None,
+            "seed": args.seed if args.target == "new" else None,
+            "repeat": repeat, "recording": args.recording.name if args.recording else None, "summary": summary,
+            "cases": [{"id": r.id, "category": r.category, "run": r.run, "passed": r.passed, "graded": r.graded,
+                       "failures": r.failures, "skipped": r.skipped,
+                       "checks": [{"type": t, "ok": ok} for t, ok in r.checks]} for r in results],
         }, ensure_ascii=False, indent=2), encoding="utf-8")
         print(f"結果を残しました: {out}")
     return 0

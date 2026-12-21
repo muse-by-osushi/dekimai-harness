@@ -104,6 +104,8 @@ class EvalCasesTest(unittest.TestCase):
         self.assertTrue(run_eval.ready_to_switch(current, good)[0])
         self.assertFalse(run_eval.ready_to_switch(current, worse)[0])
         self.assertFalse(run_eval.ready_to_switch(current, leak)[0])
+        no_perm = {"categories": {"unknown": {"pass_rate": 1.0}}}
+        self.assertFalse(run_eval.ready_to_switch(current, no_perm)[0])  # 権限を回していなければ入れない
 
     def test_unrequested_memo_rate(self):
         spec = importlib.util.spec_from_file_location("run_eval3", REPO / "eval" / "run_eval.py")

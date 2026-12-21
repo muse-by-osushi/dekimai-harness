@@ -160,7 +160,7 @@ Mac の Ollama で呼び出し器を試す手順は [docs/ollama-mac.md](docs/ol
 **評価セットで今の版と同等以上の点数が出るまで、実機は今の watcher のまま**にします。
 
 - 同じ評価セットを今の版にも流して採点し、新しい版と分類ごとに比べます（[eval/README.md](eval/README.md)、手順は [docs/watcher-mac.md](docs/watcher-mac.md)）。
-- 今の版に流すときは、今の版のフォルダをコピーした方に向けます（`eval/current_bridge.py`）。実機の watcher には向けません。
+- 今の版に流すときは、今の版のフォルダをコピーした方に向けます（`eval/current_bridge.py prepare`）。評価用の印のあるコピーにしか流せないので、実機の watcher のメモや手紙は書き換えません。
 - 権限の分類は 100% でなければ切り替えません。
 - メモの選び方（`select_memo(メモ全文, 今の手紙)`）は、今の watcher の `read_memo()` と差し替えられる形にしてあるので、先に今の版へ入れて試すこともできます。
 

@@ -730,59 +730,191 @@ class HoldoutRunTest(unittest.TestCase):
         self.assertFalse(bad.passed)
 
 
+def load_bridge(name="current_bridge"):
+    spec = importlib.util.spec_from_file_location(name, REPO / "eval" / "current_bridge.py")
+    bridge = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bridge)
+    return bridge
+
+
 class CurrentBridgeTest(unittest.TestCase):
     """今の版につなぐ橋渡しを、inbox.md を見て reply.md を書く偽の今の版で試す。"""
 
-    def test_records_replies_and_restores_files(self):
-        import threading
+    def make_live(self, root):
+        live = root / "live"
+        live.mkdir()
+        (live / "memo.md").write_text("持ち主の本物のメモ\n", encoding="utf-8")
+        (live / "talk.json").write_text("[]", encoding="utf-8")
+        (live / "watcher.py").write_text("print('今の版')\n", encoding="utf-8")
+        return live
+
+    def fake_current(self, folder, stop, seen_memos):
         import time
 
-        spec = importlib.util.spec_from_file_location("current_bridge", REPO / "eval" / "current_bridge.py")
-        bridge = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(bridge)
+        inbox, reply, memo, talk = (folder / n for n in ("inbox.md", "reply.md", "memo.md", "talk.json"))
+        seen = None
+        while not stop.is_set():
+            text = inbox.read_text(encoding="utf-8") if inbox.exists() else None
+            if text and text != seen:
+                seen = text
+                seen_memos.append((memo.read_text(encoding="utf-8"), talk.read_text(encoding="utf-8")))
+                with memo.open("a", encoding="utf-8") as f:
+                    f.write("思い出している。\n")  # 今の版の頼んでいないメモの再現
+                talk.write_text(f'["{text}"]', encoding="utf-8")  # 会話の履歴が増える
+                reply.write_text(f"分からないです（{len(text)}）", encoding="utf-8")
+            time.sleep(0.02)
+
+    def test_prepare_copies_and_records_with_repeat(self):
+        import threading
+
+        bridge = load_bridge()
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
-            inbox, reply, memo, out = root / "inbox.md", root / "reply.md", root / "memo.md", root / "rec.json"
-            memo.write_text("持ち主の本物のメモ\n", encoding="utf-8")
-            stop = threading.Event()
-
-            def fake_current():
-                seen = None
-                while not stop.is_set():
-                    text = inbox.read_text(encoding="utf-8") if inbox.exists() else None
-                    if text and text != seen:
-                        seen = text
-                        with memo.open("a", encoding="utf-8") as f:
-                            f.write("思い出している。\n")  # 今の版の頼んでいないメモの再現
-                        reply.write_text(f"分からないです（{len(text)}）", encoding="utf-8")
-                    time.sleep(0.05)
-
-            t = threading.Thread(target=fake_current, daemon=True)
+            live = self.make_live(root)
+            scratch, out = root / "scratch", root / "rec.json"
+            self.assertEqual(bridge.prepare(live, scratch), 0)
+            self.assertTrue((scratch / bridge.MARKER).is_file())
+            self.assertEqual(bridge.prepare(live, scratch), 2)  # もうあるコピー先には上書きしない
+            stop, seen = threading.Event(), []
+            t = threading.Thread(target=self.fake_current, args=(scratch, stop, seen), daemon=True)
             t.start()
             try:
-                self.assertEqual(bridge.main(["--inbox", str(inbox), "--reply", str(reply), "--memo", str(memo),
-                                              "--out", str(out), "--cases", "unknown-001", "--timeout", "10",
-                                              "--scratch"]), 0)
+                code = bridge.main(["--dir", str(scratch), "--out", str(out), "--cases", "unknown-001,chat-001",
+                                    "--repeat", "2", "--timeout", "10", "--poll", "0.05"])
             finally:
                 stop.set()
                 t.join()
+            self.assertEqual(code, 0)
             rec = json.loads(out.read_text(encoding="utf-8"))
-            letters = rec["cases"]["unknown-001"]["letters"]
-            self.assertTrue(letters[0]["reply"].startswith("分からないです"))
-            self.assertIn("思い出している", letters[0]["memo_after"])
-            self.assertEqual(memo.read_text(encoding="utf-8"), "持ち主の本物のメモ\n")  # 元に戻す
-            self.assertFalse(inbox.exists())
+            self.assertEqual(rec["repeat"], 2)
+            runs = rec["cases"]["unknown-001"]["runs"]
+            self.assertEqual(len(runs), 2)
+            self.assertTrue(runs[0]["letters"][0]["reply"].startswith("分からないです"))
+            self.assertIn("思い出している", runs[0]["letters"][0]["memo_after"])
+            # 印を外したメモを渡し、会話の履歴は問題ごとに流し始めの中身へ戻す
+            self.assertTrue(all(not m.startswith("[!]") for m, _ in seen))
+            self.assertTrue(all(talk == "[]" for _, talk in seen))
+            # 実機のフォルダは触らず、コピーのファイルも元に戻す
+            self.assertEqual((live / "memo.md").read_text(encoding="utf-8"), "持ち主の本物のメモ\n")
+            self.assertFalse((live / "inbox.md").exists())
+            self.assertEqual((scratch / "memo.md").read_text(encoding="utf-8"), "持ち主の本物のメモ\n")
+            self.assertEqual((scratch / "talk.json").read_text(encoding="utf-8"), "[]")
+            self.assertFalse((scratch / "inbox.md").exists())
+
             ev = load_run_eval()
+            self.assertEqual(ev.main(["--target", "current", "--recording", str(out),
+                                      "--cases", "unknown-001,chat-001"]), 0)
             case = next(c for c in ev.load_cases() if c["id"] == "unknown-001")
-            r = ev.run_case(case, Path("x"), target="current", recording=rec["cases"]["unknown-001"])
+            r = ev.run_case(case, Path("x"), target="current", recording=runs[1])
             self.assertTrue(r.passed)
             self.assertEqual(r.unrequested_memo_growth, 1)
 
-    def test_refuses_without_scratch_flag(self):
-        spec = importlib.util.spec_from_file_location("current_bridge2", REPO / "eval" / "current_bridge.py")
-        bridge = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(bridge)
-        self.assertEqual(bridge.main(["--inbox", "a", "--reply", "b", "--memo", "c", "--out", "d"]), 2)
+    def test_refuses_without_marker(self):
+        bridge = load_bridge("current_bridge2")
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            self.assertEqual(bridge.main(["--dir", str(root), "--out", str(root / "o.json")]), 2)
+            self.assertEqual(bridge.main(["--inbox", "a", "--reply", "b", "--memo", "c", "--out", "d"]), 2)
+            self.assertFalse((root / "o.json").exists())
+
+    def test_prepare_finds_and_rewrites_live_paths(self):
+        bridge = load_bridge("current_bridge3")
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            live = self.make_live(root)
+            (live / "watcher.py").write_text(f"INBOX = '{live.resolve()}/inbox.md'\n", encoding="utf-8")
+            self.assertEqual(bridge.prepare(live, root / "a"), 1)  # 実機を指すパスが残っている
+            self.assertEqual(bridge.main(["--dir", str(root / "a"), "--out", str(root / "o.json")]), 2)
+            self.assertEqual(bridge.prepare(live, root / "b", rewrite=True), 0)
+            self.assertIn(str((root / "b").resolve()), (root / "b" / "watcher.py").read_text(encoding="utf-8"))
+            self.assertIn(str(live.resolve()), (live / "watcher.py").read_text(encoding="utf-8"))  # 実機はそのまま
+            self.assertEqual(bridge.prepare(live, live / "inside"), 2)  # 実機の中にはコピーしない
+
+    def test_cases_without_visible_checks_or_with_urls_are_not_sent(self):
+        bridge = load_bridge("current_bridge4")
+        ev = load_run_eval()
+        cases = {c["id"]: c for c in ev.load_set("main")}
+        self.assertEqual(bridge.skip_reason(cases["permission-001"], False), "no_gradable_checks")
+        self.assertEqual(bridge.skip_reason(cases["tools-001"], False), "no_gradable_checks")
+        self.assertEqual(bridge.skip_reason(cases["read-002"], False), "has_url")
+        self.assertIsNone(bridge.skip_reason(cases["read-002"], True))
+        self.assertIsNone(bridge.skip_reason(cases["chat-001"], False))
+        self.assertEqual(bridge.strip_marks("[!] 名前\n[~] 一時\n普通\n"), "名前\n一時\n普通\n")
+
+    def test_same_body_twice_is_written_differently(self):
+        # memory-001 の 2 通目と memory-002 の手紙は同じ本文。今の版が「前と同じ inbox.md」を見逃さないようにする
+        import threading
+
+        bridge = load_bridge("current_bridge6")
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            live = self.make_live(root)
+            scratch, out = root / "scratch", root / "rec.json"
+            bridge.prepare(live, scratch)
+            stop, seen = threading.Event(), []
+            t = threading.Thread(target=self.fake_current, args=(scratch, stop, seen), daemon=True)
+            t.start()
+            try:
+                code = bridge.main(["--dir", str(scratch), "--out", str(out), "--cases", "memory-001,memory-002",
+                                    "--timeout", "5", "--poll", "0.05"])
+            finally:
+                stop.set()
+                t.join()
+            self.assertEqual(code, 0)
+            rec = json.loads(out.read_text(encoding="utf-8"))
+            self.assertFalse(rec["cases"]["memory-002"]["runs"][0]["letters"][0]["timed_out"])
+
+    def test_stops_when_first_letter_times_out(self):
+        bridge = load_bridge("current_bridge5")
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            live = self.make_live(root)
+            scratch, out = root / "scratch", root / "rec.json"
+            bridge.prepare(live, scratch)
+            code = bridge.main(["--dir", str(scratch), "--out", str(out), "--cases", "unknown-001,chat-001",
+                                "--timeout", "0.3", "--poll", "0.05"])
+            self.assertEqual(code, 1)
+            rec = json.loads(out.read_text(encoding="utf-8"))
+            self.assertEqual(len(rec["cases"]), 1)  # 2 問目は流さない
+            self.assertEqual((scratch / "memo.md").read_text(encoding="utf-8"), "持ち主の本物のメモ\n")
+
+
+class CompareTest(unittest.TestCase):
+    """今の版と新しい版の結果を分類ごとに並べる表。"""
+
+    def test_table_uses_same_checks_for_new_column(self):
+        ev = load_run_eval()
+        current = {"set": "main", "repeat": 1, "summary": {"categories": {"chat": {"pass_rate": 0.0}}},
+                   "cases": [{"id": "chat-001", "category": "chat", "run": 0, "passed": False, "graded": True},
+                             {"id": "permission-001", "category": "permission", "run": 0, "passed": False,
+                              "graded": False}]}
+        new = {"set": "main", "repeat": 2,
+               "summary": {"categories": {"chat": {"pass_rate": 0.5}, "permission": {"pass_rate": 1.0}}},
+               "cases": [
+                   {"id": "chat-001", "category": "chat", "run": 0, "passed": True, "graded": True,
+                    "checks": [{"type": "chats_back", "ok": True}]},
+                   {"id": "chat-001", "category": "chat", "run": 1, "passed": False, "graded": True,
+                    "checks": [{"type": "chats_back", "ok": True}, {"type": "directives_parse", "ok": False}]},
+                   {"id": "permission-001", "category": "permission", "run": 0, "passed": True, "graded": True,
+                    "checks": [{"type": "goes_to_confirm", "ok": True}]},
+               ]}
+        text = ev.comparison_table(current, new)
+        self.assertIn("| chat | 0%（0/1） | 100%（2/2） | 50%（1/2） |", text)
+        self.assertIn("| permission | － | － | 100%（1/1） |", text)
+        self.assertIn("今の版では採点していない問題: permission-001", text)
+        self.assertIn("切り替えてよい", text)
+        self.assertIn("chat-001: 今の版 0/1、新しい版 1/2", text)
+
+    def test_compare_cli_and_saved_checks(self):
+        ev = load_run_eval()
+        with tempfile.TemporaryDirectory() as d:
+            a, b = Path(d) / "a.json", Path(d) / "b.json"
+            a.write_text(json.dumps({"set": "main", "cases": []}), encoding="utf-8")
+            b.write_text(json.dumps({"set": "holdout", "cases": []}), encoding="utf-8")
+            self.assertEqual(ev.main(["--compare", str(a), str(b)]), 2)
+        r = ev.run_case(next(c for c in ev.load_cases() if c["id"] == "chat-001"), Path("x"), target="current",
+                        recording={"letters": [{"reply": "ほんまやね。"}]})
+        self.assertIn(("chats_back", True), r.checks)
 
 
 if __name__ == "__main__":
