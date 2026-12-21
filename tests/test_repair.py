@@ -33,3 +33,33 @@ class RepairTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FencedDirectivesTest(unittest.TestCase):
+    def test_tool_in_code_fence_becomes_tool_line(self):
+        from dekimai.guard.repair import fenced_directives
+        from dekimai.schema import parse_reply
+
+        raw = ('作業フォルダに書きます。\n\n```json\n{\n  "TOOL": {\n    "name": "write_file",\n'
+               '    "arguments": {"path": "shopping.md", "content": "牛乳"}\n  }\n}\n```')
+        text, applied = fenced_directives(raw)
+        self.assertEqual(applied, ["fenced_directives"])
+        reply = parse_reply(text)
+        self.assertEqual(reply.tool_calls[0].name, "write_file")
+        self.assertEqual(reply.tool_calls[0].arguments["content"], "牛乳")
+        self.assertEqual(reply.text, "作業フォルダに書きます。")
+
+    def test_memo_and_bare_json_line(self):
+        from dekimai.guard.repair import fenced_directives
+        from dekimai.schema import parse_reply
+
+        raw = '覚えます。\n```json\n{"kind": "fact", "content": "図書館は月曜休み"}\n```\n{"name": "now", "arguments": {}}'
+        reply = parse_reply(fenced_directives(raw)[0])
+        self.assertEqual(reply.memo_proposals[0].content, "図書館は月曜休み")
+        self.assertEqual(reply.tool_calls[0].name, "now")
+
+    def test_other_code_is_left_alone(self):
+        from dekimai.guard.repair import fenced_directives
+
+        raw = "例です。\n```json\n{\"a\": 1}\n```\n```\nprint('x')\n```"
+        self.assertEqual(fenced_directives(raw), (raw, []))

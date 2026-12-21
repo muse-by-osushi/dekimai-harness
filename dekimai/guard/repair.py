@@ -120,6 +120,68 @@ def repair_json(text: str, steps: tuple[str, ...] | list[str]) -> RepairResult:
     return result
 
 
+_FENCE_RE = re.compile(r"```[a-zA-Z]*[ \t]*\n(.*?)\n?```", re.DOTALL)
+_JSON_LINE_RE = re.compile(r"^[ \t]*(\{.*\})[ \t]*$", re.MULTILINE)
+
+
+def _directive_lines(obj: dict[str, Any]) -> list[str]:
+    """コードの囲みにあった JSON 1 つを、頭の行（MEMO / TOOL）にする。当てはまらなければ空。"""
+    lines: list[str] = []
+    for key in ("TOOL", "MEMO"):
+        value = obj.get(key) if key in obj else obj.get(key.lower())
+        items = value if isinstance(value, list) else [value]
+        for item in items:
+            if isinstance(item, dict):
+                lines += _directive_lines({**item, "_as": key})
+    if lines:
+        return lines
+    as_ = obj.pop("_as", None)
+    if isinstance(obj.get("name"), str) and (as_ in (None, "TOOL")) and ("arguments" in obj or as_ == "TOOL"):
+        args = obj.get("arguments") or {}
+        return [f"TOOL: {json.dumps({'name': obj['name'], 'arguments': args}, ensure_ascii=False)}"]
+    if "kind" in obj and "content" in obj and as_ in (None, "MEMO"):
+        return [f"MEMO: {json.dumps(obj, ensure_ascii=False)}"]
+    return []
+
+
+def fenced_directives(raw: str, steps: tuple[str, ...] | list[str] = ()) -> tuple[str, list[str]]:
+    """頭の行の代わりに書かれた JSON（```json の囲みや、JSON だけの行）を、MEMO / TOOL の行に直す。
+
+    qwen3.5:4b は ``TOOL: {...}`` と書かずに ```json {"TOOL": {...}} ``` と書くことがある。
+    道具や約束と分かる JSON だけを直し、それ以外の囲みはそのまま残す。
+    返り値は（直した出力、かけた修復の名前）。
+    """
+
+    def convert(body: str) -> list[str] | None:
+        result = repair_json(body.strip(), steps)
+        if result.parsed is None:
+            return None
+        return _directive_lines(dict(result.parsed)) or None
+
+    changed = False
+
+    def fence(m: re.Match[str]) -> str:
+        nonlocal changed
+        lines = convert(m.group(1))
+        if lines is None:
+            return m.group(0)
+        changed = True
+        return "\n".join(lines)
+
+    text = _FENCE_RE.sub(fence, raw)
+
+    def json_line(m: re.Match[str]) -> str:
+        nonlocal changed
+        lines = convert(m.group(1))
+        if lines is None:
+            return m.group(0)
+        changed = True
+        return "\n".join(lines)
+
+    text = _JSON_LINE_RE.sub(json_line, text)
+    return (text, ["fenced_directives"]) if changed else (raw, [])
+
+
 def _try_parse(text: str) -> dict[str, Any] | None:
     try:
         value = json.loads(text)

@@ -57,7 +57,7 @@ from dekimai.guard.checks import (
     check_promises_have_when,
     retry_message,
 )
-from dekimai.guard.repair import RepairingLoader
+from dekimai.guard.repair import RepairingLoader, fenced_directives
 from dekimai.guard.stop import RETRY_AFTER_STOP_INSTRUCTION
 from dekimai.log import CallLog, CallRecord
 from dekimai.mailbox import Letter, LetterFormatError, Mailbox, signature_mismatch, write_atomic
@@ -431,6 +431,9 @@ class Watcher:
             result = self.caller.chat(messages, mode, tools=openai_tools, **self.call_options)
             raw = "\n".join([result.text, *native_tool_lines(result.tool_calls)]).strip()
             loader = RepairingLoader(model.repairs)
+            if "fenced_directives" in model.repairs:
+                raw, fenced = fenced_directives(raw, model.repairs)
+                loader.applied.extend(fenced)
             reply = parse_reply(raw, json_loader=loader)
             problems: list[Problem] = []
             if not result.stopped_by:
