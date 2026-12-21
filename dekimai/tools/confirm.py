@@ -76,7 +76,14 @@ class ConfirmQueue:
                 return ConfirmState.APPROVED
         return ConfirmState.PENDING
 
+    def get(self, request_id: str) -> ConfirmRequest:
+        """確認待ちの中身を読む。"""
+        raw = json.loads((self.directory / f"{request_id}.request.json").read_text(encoding="utf-8"))
+        return ConfirmRequest(**raw)
+
     def pending(self) -> list[str]:
         """まだ答えの無い確認待ちの番号。"""
+        if not self.directory.exists():
+            return []
         ids = sorted(p.name.split(".")[0] for p in self.directory.glob("*.request.json"))
         return [i for i in ids if self.state(i) is ConfirmState.PENDING]

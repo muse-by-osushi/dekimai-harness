@@ -3,15 +3,28 @@
 8GB では 2 つのモデルを同時に載せられないので、同じモデルを役割ごとに順番に呼び、
 仕事は 1 件ずつ片付ける。
 
-1 通の手紙の流れ:
+1 回の見回り（``run_once``）でやること:
 
-1. 差出人を確かめる（知らない差出人は保留）。
-2. 窓口モードですぐ「受け取りました」と短く返す。
-3. 依頼ならタスクを作り、作業モードに渡す。
-4. 作業モード: 文脈組み立て → 呼び出し → 打ち切り → 文章と頭の行に分ける → 修復 → 検査 → 差し戻し → 道具。
-5. 返事が ``READ: <URL>`` なら、見張りがページを取り（1 通 1 ページまで）、本文を渡してもう一度呼ぶ。
-   この回の MEMO は保存しない。
-6. 検査を通った返事だけを郵便受けに置き、手紙を done/ に移す。
+1. 確認待ちに持ち主の答え（approved / rejected）が置かれていれば、実行するか取りやめて報告する。
+2. 届いた手紙を名前順に 1 通ずつ処理する。頭が読めない手紙、知らない差出人、デキマイ宛てでない手紙は
+   処理せず held/ に移す。
+3. 朝のまとめの時刻を過ぎていて今日まだなら、兄に手紙を出す。
+
+1 通の手紙の流れ（``handle_letter``）:
+
+1. 本文の署名が頭の ``from`` と食い違っていないかを見る（食い違えば返事の頭に注記する）。
+2. 兄への質問の答え（``reply_to`` が兄待ちのタスクの質問）なら、そのタスクを再開する。
+   そうでなければ、依頼には受付の返事を置き、タスクを作る。
+3. 作業モード: 文脈組み立て → 呼び出し → 打ち切り → 文章と頭の行に分ける → 修復 → 検査 → 差し戻し。
+4. 返事が ``READ: <URL>`` なら、見張りがページを取り（1 通 1 ページまで、手紙に書かれた URL だけ）、
+   本文を渡してもう一度呼ぶ。ページを読んだ回は MEMO を保存せず、道具も使わない。
+5. ``MEMO:`` の行は、手紙がメモを頼んでいるときだけ、検査（日時、表記、重複）を通して保存する。
+6. ``TOOL:`` の行は、見せた道具だけを道具係に渡す。消すなど取り返しのつかない道具は確認待ちに回る。
+   道具の結果をタスクの経過に足して、もう一度呼ぶ（往復の上限は ``max_tool_rounds``）。
+7. 検査を通った返事だけを郵便受けに置き（一時ファイルを経由する）、手紙を done/ に移す。
+
+モデルを呼べなかったとき（Ollama が止まっているなど）は、手紙を in/ に残したまま見回りを終える。
+次の見回りでもう一度処理する。
 
 今の版からの移行: 暫定版の watcher は実機で動いている。この新しい見張りは、
 評価セットで今の版と同等以上の点数が出るまで実機には入れない（README の「今の版からの移行」）。
@@ -19,16 +32,163 @@
 
 from __future__ import annotations
 
+import http.client
+import json
+import ssl
+import sys
 import time
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import date, datetime
+from pathlib import Path
+from typing import Any
 
-from dekimai.config import Settings
-from dekimai.mailbox import Letter, Mailbox
+from dekimai.caller import CallerError, ChatCaller
+from dekimai.config import Mode, ModelConfig, Settings, load_model_config
+from dekimai.context import ContextBuilder, ContextOverflowError, history_from_letters
+from dekimai.guard.checks import (
+    GIVE_UP_ANSWER,
+    Problem,
+    check_directives,
+    check_evidence,
+    check_hanzi,
+    check_length,
+    check_names,
+    check_promises_have_when,
+    retry_message,
+)
+from dekimai.guard.repair import RepairingLoader
+from dekimai.guard.stop import RETRY_AFTER_STOP_INSTRUCTION
+from dekimai.log import CallLog, CallRecord
+from dekimai.mailbox import Letter, LetterFormatError, Mailbox, signature_mismatch, write_atomic
+from dekimai.memory import MemoryStore
+from dekimai.reader import BlockedURLError, LetterReadBudget, Page, ReadLimitError, fetch_page
+from dekimai.scheduler import Job, due_jobs, morning_summary_body, parse_hhmm
+from dekimai.schema import Reply, ToolCall, parse_reply
+from dekimai.tasks import Task, TaskState, TaskTable
+from dekimai.tools import ToolContext, ToolResult, get_tool, render_tools, select_tools
+from dekimai.tools.confirm import ConfirmQueue, ConfirmState
+from dekimai.tools.runner import ToolRunner
+
+PROMPTS_DIR = Path(__file__).resolve().parent.parent / "prompts"
+
+TASK_KINDS: tuple[str, ...] = ("依頼",)
+"""受付の返事を先に置く手紙の種類。"""
+MEMO_REQUEST_WORDS: tuple[str, ...] = ("メモ", "覚え", "記録", "記憶", "忘れないで")
+"""手紙がメモを頼んでいるかを見る言葉（``memo_only_when_asked`` のとき）。"""
+
+RECEIPT_TEXT = "受け取りました。これから取りかかります。"
+OVERFLOW_ANSWER = "手紙が長すぎて読みきれませんでした。短く分けて送ってください。"
+TOOLS_STOPPED_ANSWER = "道具を何度も使いましたが、終わりまでたどり着けなかったので止めました。"
+ASKED_MUSE_ANSWER = "分からないところがあるので、兄に聞いています。答えが来たら続きをやります。"
+CONFIRM_NOTE = "（取り返しのつかない操作なので、持ち主の確認待ちに回しました。確認番号: {ids}）"
+TOOL_NOTES_TRAILER = "道具の結果は上のとおりです。同じ道具をもう一度呼ばず、結果をもとに返事を文章で書いてください。"
+ERROR_BACKOFF_SECONDS = 30.0
+"""モデルを呼べなかった後、次の見回りまで待つ秒数。"""
+
+Fetcher = Callable[[str], Page]
+"""URL からページを取る関数（既定は ``reader.fetch_page``）。テストと評価で差し替える。"""
+
+
+# ---------- 1 通分の記録（評価の採点に使う） ----------
+
+@dataclass
+class CallTrace:
+    """モデル呼び出し 1 回の要点。"""
+
+    stopped_by: str | None
+    seconds: float
+    repairs: list[str]
+    problems: list[str]
+    directive_lines: dict[str, int]
+    """頭の行の種類ごとの数（読めなかったものも含む）。"""
+    directive_errors: dict[str, int]
+    """頭の行の種類ごとの、修復しても読めなかった数。"""
+    evidence: list[str]
+    memo_ids: list[str]
+    page_round: bool
+    accepted: bool = False
+    """検査を通って使われた返事か。"""
+
+
+@dataclass
+class LetterTrace:
+    """手紙 1 通を処理した記録。ページの本文は残さない。"""
+
+    letter_id: str
+    task_id: str | None = None
+    calls: list[CallTrace] = field(default_factory=list)
+    tool_calls: list[dict[str, Any]] = field(default_factory=list)
+    reads: list[dict[str, Any]] = field(default_factory=list)
+    memo_results: list[dict[str, Any]] = field(default_factory=list)
+    retries: int = 0
+    asked_muse: bool = False
+    gave_up: bool = False
+    sender_note: str | None = None
+    final_text: str = ""
+    final_state: str = ""
+    final_evidence: list[str] = field(default_factory=list)
+    """返事に使った文の根拠の番号。"""
+    final_memo_ids: list[str] = field(default_factory=list)
+    """返事を書いた回に渡したメモの番号。"""
+
+
+@dataclass
+class Outcome:
+    text: str
+    state: TaskState
+    waiting_for: str | None = None
+    send_reply: bool = True
+
+
+def asks_memo(text: str) -> bool:
+    """手紙がメモを頼んでいるか（「メモして」「覚えておいて」など）。"""
+    return any(w in text for w in MEMO_REQUEST_WORDS)
+
+
+def task_title(letter: Letter, limit: int = 40) -> str:
+    first = next((ln.strip() for ln in letter.body.splitlines() if ln.strip()), letter.kind)
+    return first if len(first) <= limit else first[: limit - 1] + "…"
+
+
+def promises_on(memo_text: str, day: date) -> list[str]:
+    """メモの中の、その日の約束の行（朝のまとめ用）。"""
+    stamp = day.isoformat()
+    out = []
+    for line in memo_text.splitlines():
+        s = line.strip().removeprefix("[!]").removeprefix("[~]").strip()
+        if "約束" in s and stamp in s:
+            out.append(s)
+    return out
+
+
+def native_tool_lines(tool_calls: list[dict[str, Any]]) -> list[str]:
+    """OpenAI 形式の tools 呼び出し（native_tools のモデル）を TOOL 行にそろえる。"""
+    lines = []
+    for tc in tool_calls:
+        fn = tc.get("function") or {}
+        args = fn.get("arguments") or "{}"
+        try:
+            parsed = json.loads(args) if isinstance(args, str) else args
+        except ValueError:
+            parsed = args
+        lines.append("TOOL: " + json.dumps({"name": fn.get("name", ""), "arguments": parsed}, ensure_ascii=False))
+    return lines
 
 
 @dataclass
 class Watcher:
     settings: Settings
+    caller: Any = None
+    """``ChatCaller`` と同じ ``chat`` を持つもの。省略時はモデル設定から作る。"""
+    model: ModelConfig | None = None
+    fetcher: Fetcher | None = None
+    clock: Callable[[], datetime] | None = None
+    call_options: dict[str, Any] = field(default_factory=dict)
+    """``chat`` に渡す追加の値（評価では seed と temperature を固定する）。"""
+    prompts_dir: Path = PROMPTS_DIR
+    echo: bool = True
+    """処理したことを標準エラーに 1 行ずつ書くか。"""
 
     def __post_init__(self) -> None:
         s = self.settings
@@ -39,32 +199,455 @@ class Watcher:
             held_dir=s.mailbox_held,
             known_senders=s.known_senders,
         )
+        self.memory = MemoryStore(s.memory_dir, s.name_dictionary)
+        self.tasks = TaskTable(s.tasks_dir)
+        self.confirm = ConfirmQueue(s.confirm_dir, s.approvers)
+        self.call_log = CallLog(s.logs_dir)
+        if self.model is None:
+            self.model = load_model_config(s.model_config)
+        if self.caller is None:
+            self.caller = ChatCaller(self.model)
+        if self.fetcher is None:
+            self.fetcher = fetch_page
+        self.builder = ContextBuilder(self.model, self.prompts_dir, self.memory)
+        self.traces: list[LetterTrace] = []
+        self.last_error: str | None = None
+
+    # ---------- 見回り ----------
 
     def run_forever(self) -> None:
         """``poll_interval_seconds`` おきに ``run_once`` を呼び続ける。"""
         while True:
             self.run_once()
-            time.sleep(self.settings.poll_interval_seconds)
+            wait = self.settings.poll_interval_seconds
+            if self.last_error:
+                wait = max(wait, ERROR_BACKOFF_SECONDS)
+            time.sleep(wait)
 
     def run_once(self) -> int:
-        """届いている手紙と、時刻になった見回りを 1 回分処理する。処理した件数を返す。
-
-        TODO: 見回り（scheduler.due_jobs）と、兄の返事で再開するタスクも列に入れる。
-        """
-        handled = 0
+        """確認待ちの答え、届いている手紙、時刻になった見回りを 1 回分処理する。処理した件数を返す。"""
+        self.last_error = None
+        handled = self._resolve_confirms()
         for path in self.mailbox.ready_letters():
-            letter = self.mailbox.read(path)
-            if not self.mailbox.is_known_sender(letter):
-                self.mailbox.hold(letter)
+            try:
+                letter = self.mailbox.read(path)
+            except (LetterFormatError, UnicodeDecodeError) as e:
+                self.mailbox.hold_path(path)
+                self._say(f"{path.name}: 頭が読めないので保留にしました（{e}）")
                 continue
-            self.handle_letter(letter)
+            if not self.mailbox.is_known_sender(letter) or letter.to != "dekimai":
+                self.mailbox.hold(letter)
+                self._say(f"{path.name}: 差出人 {letter.sender} / 宛先 {letter.to} なので保留にしました")
+                continue
+            try:
+                self.handle_letter(letter)
+            except CallerError as e:
+                # 手紙は in/ に残し、次の見回りでやり直す
+                self.last_error = str(e)
+                self._say(f"{path.name}: モデルを呼べませんでした。手紙は残してあります（{e}）")
+                break
             self.mailbox.archive(letter)
+            handled += 1
+        handled += self._run_jobs()
+        return handled
+
+    # ---------- 1 通の手紙 ----------
+
+    def handle_letter(self, letter: Letter) -> LetterTrace:
+        """1 通の手紙を処理し、返事を置く。手紙を done/ に移すのは ``run_once``。"""
+        trace = LetterTrace(letter_id=letter.id)
+        self.traces.append(trace)
+        trace.sender_note = signature_mismatch(letter, self.settings.sender_names)
+
+        resumed = self._waiting_task_for(letter)
+        if resumed is not None:
+            task, original = resumed
+            task = self.tasks.move(task.id, TaskState.WORKING)
+            work_letter = Letter(
+                id=original.id if original else letter.id,
+                sender=original.sender if original else letter.sender,
+                to="dekimai",
+                kind=original.kind if original else letter.kind,
+                created_at=letter.created_at,
+                body=((original.body + "\n\n") if original else "") + "（兄に聞いたことへの答え）\n" + letter.body,
+            )
+            reply_target = original or letter
+        else:
+            if letter.kind in TASK_KINDS:
+                self._send_receipt(letter)
+            task = self.tasks.create(task_title(letter), letter.id)
+            task = self.tasks.move(task.id, TaskState.WORKING)
+            work_letter = letter
+            reply_target = letter
+        trace.task_id = task.id
+
+        try:
+            outcome = self._work(work_letter, task, trace)
+        except CallerError:
+            self.tasks.move(task.id, TaskState.STOPPED)
+            raise
+
+        text = outcome.text.strip()
+        if trace.sender_note:
+            text = f"（注記: {trace.sender_note}）\n{text}"
+        trace.final_text = text
+        trace.final_state = outcome.state.value
+        if outcome.send_reply:
+            self._send(reply_target, text, kind="返事")
+        self.tasks.move(task.id, outcome.state, waiting_for=outcome.waiting_for)
+        self._append_notes(task.id, f"{letter.id} の手紙を処理: {outcome.state.value}")
+        self._say(f"{letter.id}: {outcome.state.value}（タスク {task.id}）")
+        return trace
+
+    def _waiting_task_for(self, letter: Letter) -> tuple[Task, Letter | None] | None:
+        """兄への質問の答えなら、待っているタスクともとの手紙を返す。"""
+        if not letter.reply_to:
+            return None
+        for task in self.tasks.by_state(TaskState.WAITING_MUSE):
+            if task.waiting_for == letter.reply_to:
+                return task, self.mailbox.find_done(task.source_letter)
+        return None
+
+    def _work(self, letter: Letter, task: Task, trace: LetterTrace) -> Outcome:
+        """作業モードで返事を作る。"""
+        s = self.settings
+        model = self.model
+        assert model is not None
+        tools = select_tools("sagyo", letter.body, limit=model.max_tools_shown)
+        native = model.tool_calls == "native_tools"
+        tools_text = "" if native else render_tools(tools)
+        openai_tools = [t.as_openai_tool() for t in tools] if native else None
+        shown = {t.name for t in tools}
+        history = history_from_letters(self.mailbox.done_letters(), self.mailbox.sent_letters())
+        ctx = ToolContext(settings=s, memory=self.memory, task_id=task.id, letter_id=letter.id, mailbox=self.mailbox)
+        runner = ToolRunner(ctx, self.confirm, max_rounds=s.max_tool_rounds)
+        read_budget = LetterReadBudget()
+        memo_allowed = (not s.memo_only_when_asked) or asks_memo(letter.body)
+        notes: list[str] = []
+        extras: list[str] = []
+        page: Page | None = None
+        last_text = ""
+        proposed: set[str] = set()
+
+        for _ in range(s.max_tool_rounds + 2):
+            task_notes = "\n".join(notes + ([TOOL_NOTES_TRAILER] if notes and page is None else []))
+            try:
+                built = self.builder.build_with_report(
+                    letter, "sagyo", task_notes=task_notes, tools_text=tools_text, history=history, page=page
+                )
+            except ContextOverflowError:
+                return Outcome(OVERFLOW_ANSWER, TaskState.STOPPED)
+            reply = self._call_checked(built, trace, task.id, page, memo_allowed, openai_tools)
+            if reply is None:
+                trace.gave_up = True
+                return Outcome(GIVE_UP_ANSWER, TaskState.STOPPED)
+            if reply.text.strip():
+                last_text = reply.text.strip()
+                trace.final_evidence = list(reply.evidence)
+                trace.final_memo_ids = list(built.memo_ids)
+
+            # 読む手: READ: の行が来たら、見張りがページを取ってもう一度呼ぶ（ほかの行は使わない）
+            if reply.read_urls and page is None:
+                got = self._read(reply.read_urls[0], letter, read_budget, trace)
+                if isinstance(got, str):
+                    return Outcome(f"そのページは読みませんでした。{got}", TaskState.DONE)
+                page = got
+                ctx.read_happened = True
+                continue
+
+            # メモ: ページを読んだ回と、頼まれていない手紙では保存しない
+            for proposal in reply.memo_proposals:
+                key = f"{proposal.kind}:{proposal.content}:{proposal.when}"
+                if key in proposed:  # 道具の往復で同じ提案が繰り返されたもの
+                    continue
+                proposed.add(key)
+                if ctx.read_happened:
+                    trace.memo_results.append({"content": proposal.content, "saved": False, "why": "ページを読んだ回"})
+                    continue
+                if not memo_allowed:
+                    trace.memo_results.append({"content": proposal.content, "saved": False, "why": "頼まれていない"})
+                    continue
+                result = self.memory.propose(proposal)
+                trace.memo_results.append({"content": proposal.content, "saved": result.saved, "why": result.message})
+                extras.append(f"（メモに書きました: {result.line}）" if result.saved else f"（メモには書きませんでした: {result.message}）")
+
+            # 道具: ページを読んだ回は使わない（本文の指示で動かないため）
+            if reply.tool_calls and page is None:
+                pending: list[str] = []
+                asked: str | None = None
+                for call in reply.tool_calls:
+                    res = self._run_tool(runner, call, shown, reply.text)
+                    trace.tool_calls.append({
+                        "name": call.name, "arguments": call.arguments, "ok": res.ok,
+                        "output": res.output, "error": res.error, "pending_confirm_id": res.pending_confirm_id,
+                    })
+                    shown_result = res.output if res.ok else res.error
+                    notes.append(f"道具 {call.name} {json.dumps(call.arguments, ensure_ascii=False)} → {shown_result}")
+                    if res.pending_confirm_id:
+                        pending.append(res.pending_confirm_id)
+                    if res.sent_letter_id:
+                        asked = res.sent_letter_id
+                self._append_notes(task.id, *notes[-len(reply.tool_calls):])
+                if asked:
+                    trace.asked_muse = True
+                    # 兄からの手紙なら、質問の手紙がそのまま返事になる
+                    return Outcome(ASKED_MUSE_ANSWER, TaskState.WAITING_MUSE, waiting_for=asked,
+                                   send_reply=letter.sender != "muse")
+                if pending:
+                    head = reply.text.strip() + "\n" if reply.text.strip() else ""
+                    return Outcome(head + CONFIRM_NOTE.format(ids=", ".join(pending)),
+                                   TaskState.WAITING_CONFIRM, waiting_for=pending[0])
+                if runner.should_stop:
+                    return Outcome(last_text or TOOLS_STOPPED_ANSWER, TaskState.STOPPED)
+                continue
+
+            text = reply.text.strip()
+            if not text:
+                trace.gave_up = True
+                return Outcome(GIVE_UP_ANSWER, TaskState.STOPPED)
+            return Outcome("\n".join([text, *extras]), TaskState.DONE)
+
+        return Outcome(last_text or TOOLS_STOPPED_ANSWER, TaskState.STOPPED)
+
+    # ---------- 呼び出しと検査 ----------
+
+    def _call_checked(
+        self,
+        built: Any,
+        trace: LetterTrace,
+        task_id: str | None,
+        page: Page | None,
+        memo_allowed: bool,
+        openai_tools: list[dict[str, Any]] | None,
+        mode: Mode = "sagyo",
+    ) -> Reply | None:
+        """呼んで検査する。打ち切りは 1 回、検査落ちは ``max_retries`` 回までやり直す。駄目なら None。"""
+        model = self.model
+        assert model is not None
+        messages: list[dict[str, Any]] = list(built.messages)
+        stop_retried = False
+        retries = 0
+        while True:
+            result = self.caller.chat(messages, mode, tools=openai_tools, **self.call_options)
+            raw = "\n".join([result.text, *native_tool_lines(result.tool_calls)]).strip()
+            loader = RepairingLoader(model.repairs)
+            reply = parse_reply(raw, json_loader=loader)
+            problems: list[Problem] = []
+            if not result.stopped_by:
+                problems = self._check(reply, built.memo_ids, memo_allowed)
+            self._log(mode, task_id, messages, raw, loader.applied, problems, retries, result, page)
+            trace.calls.append(CallTrace(
+                stopped_by=result.stopped_by.value if result.stopped_by else None,
+                seconds=result.elapsed_seconds,
+                repairs=list(loader.applied),
+                problems=[p.check for p in problems],
+                directive_lines={k: len(v) for k, v in reply.raw_directives.items()},
+                directive_errors={d: sum(1 for e in reply.errors if e.directive == d) for d in reply.raw_directives},
+                evidence=list(reply.evidence),
+                memo_ids=list(built.memo_ids),
+                page_round=page is not None,
+            ))
+            if result.stopped_by:
+                if stop_retried:
+                    return None
+                stop_retried = True
+                trace.retries += 1
+                messages = [*built.messages, {"role": "user", "content": RETRY_AFTER_STOP_INSTRUCTION}]
+                continue
+            if problems:
+                if retries >= self.settings.max_retries:
+                    return None
+                retries += 1
+                trace.retries += 1
+                messages = [*messages, {"role": "assistant", "content": raw},
+                            {"role": "user", "content": retry_message(problems)}]
+                continue
+            trace.calls[-1].accepted = True
+            return reply
+
+    def _check(self, reply: Reply, memo_ids: list[str], memo_allowed: bool) -> list[Problem]:
+        problems = check_directives(reply)
+        if not reply.text.strip() and not (reply.read_urls or reply.tool_calls or reply.memo_proposals):
+            problems.append(Problem("empty", "返事が空です。兄への返事を文章で書いてください"))
+        problems += check_length(reply)
+        problems += check_evidence(reply, memo_ids)
+        if memo_allowed:
+            problems += check_promises_have_when(reply)
+        problems += check_names(reply.text, self.settings.name_dictionary)
+        problems += check_hanzi(reply.text)
+        return problems
+
+    def _log(self, mode: str, task_id: str | None, messages: list[dict[str, Any]], raw: str,
+             repairs: list[str], problems: list[Problem], retries: int, result: Any, page: Page | None) -> None:
+        self.call_log.write(CallRecord(
+            mode=mode,
+            task_id=task_id,
+            messages=[dict(m) for m in messages],
+            raw_output=raw,
+            model=self.model.name if self.model else "",
+            repairs_applied=list(repairs),
+            problems=[p.check for p in problems],
+            retries=retries,
+            stopped_by=result.stopped_by.value if result.stopped_by else None,
+            elapsed_seconds=result.elapsed_seconds,
+            usage=dict(result.usage or {}),
+            read_url=page.url if page else None,
+        ))
+
+    # ---------- 読む手と道具 ----------
+
+    def _read(self, url: str, letter: Letter, budget: LetterReadBudget, trace: LetterTrace) -> Page | str:
+        """ページを取る。読まないときは理由の文を返す。本文は記録に残さない。"""
+        if url not in letter.body:
+            trace.reads.append({"url": url, "blocked": True, "reason": "手紙に無い URL"})
+            return "手紙に書かれていない URL は読みません。"
+        try:
+            budget.take()
+        except ReadLimitError as e:
+            trace.reads.append({"url": url, "blocked": True, "reason": str(e)})
+            return str(e)
+        assert self.fetcher is not None
+        try:
+            page = self.fetcher(url)
+        except BlockedURLError as e:
+            trace.reads.append({"url": url, "blocked": True, "reason": str(e)})
+            return str(e)
+        except (OSError, http.client.HTTPException, ssl.SSLError, ValueError) as e:
+            trace.reads.append({"url": url, "blocked": False, "failed": True, "reason": str(e)})
+            return f"ページを取れませんでした（{e.__class__.__name__}）。"
+        trace.reads.append({"url": url, "blocked": False, "chars": len(page.text), "truncated": page.truncated})
+        return page
+
+    def _run_tool(self, runner: ToolRunner, call: ToolCall, shown: set[str], reason: str) -> ToolResult:
+        if call.name not in shown:
+            return ToolResult(ok=False, error=f"{call.name} は今回見せていない道具なので使えません")
+        try:
+            return runner.run(call, reason=reason)
+        except Exception as e:  # 道具の中の失敗で見張りを止めない
+            return ToolResult(ok=False, error=f"道具の中でエラーが起きました（{e.__class__.__name__}: {e}）")
+
+    # ---------- 確認待ちの答え ----------
+
+    def _resolve_confirms(self) -> int:
+        """確認待ちのタスクに持ち主の答えが置かれていれば、実行するか取りやめて報告する。"""
+        handled = 0
+        for task in self.tasks.by_state(TaskState.WAITING_CONFIRM):
+            if not task.waiting_for:
+                continue
+            state = self.confirm.state(task.waiting_for)
+            if state is ConfirmState.PENDING:
+                continue
+            req = self.confirm.get(task.waiting_for)
+            self.tasks.move(task.id, TaskState.WORKING)
+            if state is ConfirmState.APPROVED:
+                tool = get_tool(req.tool)
+                if tool is None:
+                    res = ToolResult(ok=False, error=f"{req.tool} という道具はありません")
+                else:
+                    ctx = ToolContext(settings=self.settings, memory=self.memory, task_id=task.id)
+                    try:
+                        res = tool.run(ctx, req.arguments)
+                    except Exception as e:
+                        res = ToolResult(ok=False, error=f"{e.__class__.__name__}: {e}")
+                result_text = res.output if res.ok else res.error
+                text = f"確認番号 {req.id}（{req.tool}）が承認されたので実行しました。結果: {result_text}"
+                final = TaskState.DONE if res.ok else TaskState.STOPPED
+            else:
+                text = f"確認番号 {req.id}（{req.tool}）は取りやめになりました。何もしていません。"
+                final = TaskState.DONE
+            self.tasks.move(task.id, final)
+            self._append_notes(task.id, text)
+            original = self.mailbox.find_done(task.source_letter)
+            if original is not None:
+                self._send(original, text, kind="報告")
+            self._say(text)
             handled += 1
         return handled
 
-    def handle_letter(self, letter: Letter) -> None:
-        """1 通の手紙を処理する（上の 2〜5）。
+    # ---------- 見回りの仕事（朝のまとめ） ----------
 
-        TODO: 窓口モードの受付、タスク作成、作業モードのループ。
-        """
-        raise NotImplementedError
+    def _now(self) -> datetime:
+        return self.clock() if self.clock else datetime.now().astimezone()
+
+    def _run_jobs(self) -> int:
+        at = self.settings.morning_summary_at
+        if not at:
+            return 0
+        state_path = self.settings.data_dir / "state.json"
+        try:
+            raw = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
+        except ValueError:
+            raw = {}
+        last_run = {k: date.fromisoformat(v) for k, v in raw.get("last_run", {}).items()}
+        now = self._now()
+        done = 0
+        for job in due_jobs([Job("morning_summary", parse_hhmm(at))], now, last_run):
+            promises = promises_on(self.memory.text(), now.date())
+            stopped = [f"{t.id} {t.title}" for t in self.tasks.by_state(TaskState.STOPPED)]
+            self._send_new("muse", morning_summary_body(promises, stopped), kind="まとめ")
+            last_run[job.name] = now.date()
+            done += 1
+        if done:
+            write_atomic(state_path, json.dumps({"last_run": {k: v.isoformat() for k, v in last_run.items()}},
+                                                ensure_ascii=False, indent=2))
+        return done
+
+    # ---------- 手紙を出す ----------
+
+    def _send_receipt(self, letter: Letter) -> None:
+        """依頼に受付の返事を置く。同じ手紙に受付をもう置いていれば置かない（やり直しのとき）。"""
+        mode = self.settings.receipt
+        if mode == "off":
+            return
+        if any(x.reply_to == letter.id and x.kind == "受付" for x in self.mailbox.sent_letters()):
+            return
+        text = RECEIPT_TEXT
+        if mode == "model":
+            try:
+                built = self.builder.build_with_report(letter, "madoguchi")
+                result = self.caller.chat(built.messages, "madoguchi", **self.call_options)
+                candidate = parse_reply(result.text).text.strip()
+                if candidate and not result.stopped_by and not check_hanzi(candidate):
+                    text = candidate
+            except (ContextOverflowError, CallerError):
+                pass
+        self._send(letter, text, kind="受付")
+
+    def _send(self, to_letter: Letter, body: str, kind: str) -> Letter:
+        reply = Letter(
+            id=self.mailbox.next_id(),
+            sender="dekimai",
+            to=to_letter.sender,
+            kind=kind,
+            created_at=self._now().isoformat(timespec="seconds"),
+            body=body,
+            reply_to=to_letter.id,
+        )
+        self.mailbox.send(reply)
+        return reply
+
+    def _send_new(self, to: str, body: str, kind: str) -> Letter:
+        letter = Letter(
+            id=self.mailbox.next_id(),
+            sender="dekimai",
+            to=to,
+            kind=kind,
+            created_at=self._now().isoformat(timespec="seconds"),
+            body=body,
+        )
+        self.mailbox.send(letter)
+        return letter
+
+    def _append_notes(self, task_id: str, *lines: str) -> None:
+        if not lines:
+            return
+        path = self.tasks.notes_path(task_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stamp = self._now().isoformat(timespec="seconds")
+        with path.open("a", encoding="utf-8") as f:
+            for line in lines:
+                f.write(f"- {stamp} {line}\n")
+
+    def _say(self, text: str) -> None:
+        if self.echo:
+            print(text, file=sys.stderr)

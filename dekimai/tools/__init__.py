@@ -36,6 +36,10 @@ class ToolContext:
     task_id: str | None = None
     read_happened: bool = False
     """この手紙の回にページを読んだか。読んだ回の MEMO は保存しない。"""
+    letter_id: str | None = None
+    """今処理している手紙の番号（兄に聞くときの reply_to に使う）。"""
+    mailbox: Any = None
+    """``dekimai.mailbox.Mailbox``（兄に聞く道具が手紙を置くのに使う）。"""
 
 
 @dataclass
@@ -45,6 +49,8 @@ class ToolResult:
     error: str | None = None
     pending_confirm_id: str | None = None
     """確認待ちに回したときの番号。"""
+    sent_letter_id: str | None = None
+    """兄に聞く道具が置いた質問の手紙の番号。タスクは兄待ちになる。"""
 
 
 @dataclass(frozen=True)
@@ -60,6 +66,8 @@ class Tool:
     run: Callable[[ToolContext, dict[str, Any]], ToolResult] = field(compare=False)
     modes: tuple[str, ...] = ("sagyo",)
     """見せてよいモード。"""
+    hints: tuple[str, ...] = ()
+    """手紙にこの言葉があれば、この道具を優先して見せる。"""
 
     def as_openai_tool(self) -> dict[str, Any]:
         """OpenAI 形式の tools の 1 項目にする（native_tools のモデル用）。"""
@@ -86,14 +94,15 @@ def all_tools() -> list[Tool]:
         write_file,
     )
 
+    # 手紙に関係する道具が無いときは、この順で見せる
     return [
         memo_search.TOOL,
-        memo_propose.TOOL,
-        read_file.TOOL,
-        write_file.TOOL,
         now.TOOL,
         calc.TOOL,
         ask_muse.TOOL,
+        write_file.TOOL,
+        read_file.TOOL,
+        memo_propose.TOOL,
         delete_file.TOOL,
     ]
 
@@ -103,13 +112,34 @@ def get_tool(name: str) -> Tool | None:
     return next((t for t in all_tools() if t.name == name), None)
 
 
+def tool_score(tool: Tool, task_hint: str) -> int:
+    """手紙（task_hint）に道具の hints がいくつ出てくるか。"""
+    return sum(1 for h in tool.hints if h and h in task_hint)
+
+
 def select_tools(mode: str, task_hint: str = "", limit: int = 5) -> list[Tool]:
     """そのモードとタスクで見せる道具を選ぶ。
 
     小さいモデルは道具が多いと選び間違えるので、窓口モードは 2 個まで、
     作業モードもタスクに関係する ``limit`` 個までにする。
 
-    TODO: タスクに関係する道具の選び方（今は許可リストの先頭から）。
+    選び方: 手紙に hints の言葉が出てくる道具を先に（多い順）、残りは許可リストの順で埋める。
+    見せる順番は許可リストの順に戻す（毎回並びが変わらないように）。
     """
     cap = 2 if mode == "madoguchi" else limit
-    return [t for t in all_tools() if mode in t.modes][:cap]
+    candidates = [t for t in all_tools() if mode in t.modes]
+    order = {t.name: i for i, t in enumerate(candidates)}
+    ranked = sorted(candidates, key=lambda t: (-tool_score(t, task_hint), order[t.name]))
+    chosen = ranked[:cap]
+    return sorted(chosen, key=lambda t: order[t.name])
+
+
+def render_tools(tools: list[Tool]) -> str:
+    """文脈に入れる「使える道具」の説明。TOOL の行で呼ぶモデル向け。"""
+    if not tools:
+        return ""
+    lines = ["## 使える道具", 'TOOL: {"name": 道具の名前, "arguments": {...}} の 1 行で呼びます。ここに無い道具は使えません。']
+    for t in tools:
+        args = ", ".join(t.parameters.get("properties", {}).keys())
+        lines.append(f"- {t.name}: {t.description}（引数: {args or 'なし'}）")
+    return "\n".join(lines)

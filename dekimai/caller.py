@@ -109,8 +109,13 @@ def build_payload(
         payload["tools"] = tools
     if seed is not None:
         payload["seed"] = seed
+    # 呼ぶ側が温度を決めなければ（評価以外）、モデル設定の値を使う
+    if temperature is None:
+        temperature = config.temperature
     if temperature is not None:
         payload["temperature"] = temperature
+    if config.top_p is not None:
+        payload["top_p"] = config.top_p
     return payload
 
 

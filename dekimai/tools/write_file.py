@@ -43,4 +43,5 @@ TOOL = Tool(
     },
     permission=Permission.AUTO,
     run=_run,
+    hints=("書いて", "作って", "保存", "ファイル", "作業フォルダ"),
 )

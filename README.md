@@ -3,9 +3,9 @@
 8GB の Mac で動く小型ローカル LLM「デキマイ」を、迷ったら「分からない」と言い、
 メモと手紙で兄の Muse と働ける弟にするためのハーネスです。
 
-> **いまの状態: 骨組み ＋ 呼び出し器 ＋ 文脈組み立て。** 設定、手紙の読み書き、検査と修復、道具と確認待ち、読む手の安全検査、メモの 3 段の選び方、評価セットの形、
-> モデルの呼び出し器、文脈組み立て（`python3 -m dekimai talk` でメモを入れて 1 回話せます）まで入っています。
-> 手紙に返事をする部分（見張りの処理）と評価セットの採点はまだ中身がありません。
+> **いまの状態: 見張りまで一通り動く。** 手紙を受けて返事を置く見張り（文脈組み立て → 呼び出し → 検査と差し戻し → MEMO / TOOL / READ の処理）、
+> 確認待ち、兄への質問、朝のまとめ、評価セットの採点と今の版の記録の取り込みまで入っています。
+> 本物の Qwen で評価セットを回して今の版と比べるのはこれからです（[docs/watcher-mac.md](docs/watcher-mac.md)）。
 > 実機では今も暫定版の watcher が動いています（[今の版からの移行](#今の版からの移行)）。
 
 ## デキマイとは
@@ -140,21 +140,25 @@ python3 -m dekimai check       # 設定を読んで中身を表示する
 python3 -m dekimai ask "こんにちは"   # モデルを 1 回だけ呼ぶ（Ollama が要る）
 python3 -m dekimai memo "映画はいつ？" # その手紙で渡すメモの行を見る（モデルは呼ばない）
 python3 -m dekimai talk "映画はいつ？" # メモを入れて 1 回話し、根拠の番号を確かめる
+python3 -m dekimai letter "映画はいつ？" # 試しの手紙を mailbox/in/ に置く
+python3 -m dekimai once        # 郵便受けを 1 回だけ処理する（返事は mailbox/out/ に置かれる）
+python3 -m dekimai run         # 見張りを動かし続ける
 
 python3 -m unittest discover -s tests -t .   # テスト
 python3 eval/run_eval.py --validate-only     # 評価セットの形を確かめる
 python3 eval/run_eval.py --context-only      # 評価セットの文脈が予算に収まるかを確かめる
 ```
 
-`python3 -m dekimai run`（見張りを動かし続ける）は、骨組みの段階ではまだ手紙を処理できません。
-Mac の Ollama で呼び出し器を試す手順は [docs/ollama-mac.md](docs/ollama-mac.md)、メモを入れて話す手順は [docs/memo-mac.md](docs/memo-mac.md) にあります。
+Mac の Ollama で呼び出し器を試す手順は [docs/ollama-mac.md](docs/ollama-mac.md)、メモを入れて話す手順は [docs/memo-mac.md](docs/memo-mac.md)、
+見張りを試して評価セットで今の版と比べる手順は [docs/watcher-mac.md](docs/watcher-mac.md) にあります。
 
 ## 今の版からの移行
 
 暫定版の watcher は、手紙もメモも読む手も実機で動いています。新しいハーネスは別のものとして作り始めますが、
 **評価セットで今の版と同等以上の点数が出るまで、実機は今の watcher のまま**にします。
 
-- 同じ評価セットを今の版にも流して採点し、新しい版と分類ごとに比べます（[eval/README.md](eval/README.md)）。
+- 同じ評価セットを今の版にも流して採点し、新しい版と分類ごとに比べます（[eval/README.md](eval/README.md)、手順は [docs/watcher-mac.md](docs/watcher-mac.md)）。
+- 今の版に流すときは、今の版のフォルダをコピーした方に向けます（`eval/current_bridge.py`）。実機の watcher には向けません。
 - 権限の分類は 100% でなければ切り替えません。
 - メモの選び方（`select_memo(メモ全文, 今の手紙)`）は、今の watcher の `read_memo()` と差し替えられる形にしてあるので、先に今の版へ入れて試すこともできます。
 
@@ -239,7 +243,7 @@ Glimmer は 8GB の Mac には載らないので、入れ替えは大きいメ�
 
 各段の終わりに評価セットを回し、点数が下がった分類があれば次の段に進みません。
 
-0. **骨組み**（いまここ）
+0. **骨組み**（済み）。見張りまで一通り入れた（いまここ: 本物の Qwen で評価セットを回して今の版と比べる）
 1. 土台: 手紙を 1 通 1 ファイルに、全記録、長さと時間の上限。今の版で評価セットを回して基準値を取る
 2. 出力: 文章と頭の行の読み分け、修復、検査、差し戻し、根拠の番号
 3. 記憶: メモの 3 段で選んで渡す。読む手を移す

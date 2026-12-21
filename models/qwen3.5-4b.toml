@@ -17,6 +17,7 @@ on_thinking = "stop"           # 思考が出たら打ち切る（reasoning_effo
 max_thinking_chars = 1000      # discard のとき、捨てる思考の上限
 load_timeout_seconds = 120     # 最初の返事まで待つ秒数（モデルの読み込みを含む）
 retries = 2                    # つながらない・時間切れのときのやり直し
+temperature = 0.2              # 返事のぶれを減らす（例）。書かなければ Ollama 側の値（Modelfile の説明では既定 0.8）。評価では 0 にする
 
 [max_tokens]
 madoguchi = 300   # 窓口モード: すぐ短く受付の返事

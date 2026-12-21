@@ -6,14 +6,36 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
+from dekimai.mailbox import Letter
 from dekimai.tools import Permission, Tool, ToolContext, ToolResult
+
+QUESTION_HEAD = "兄に聞きたいことがあります。"
 
 
 def _run(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
-    """TODO: 質問の手紙を mailbox/out/ に置き、タスクを WAITING_MUSE にする。"""
-    raise NotImplementedError
+    """質問の手紙を mailbox/out/ に置く。タスクを兄待ちにするのは見張りの仕事。
+
+    兄は ``reply_to`` にこの手紙の番号を書いて答える。答えが届いたら見張りがタスクを再開する。
+    """
+    question = str(args.get("question", "")).strip()
+    if not question:
+        return ToolResult(ok=False, error="question が空です")
+    if ctx.mailbox is None:
+        return ToolResult(ok=False, error="郵便受けが使えません")
+    letter = Letter(
+        id=ctx.mailbox.next_id(),
+        sender="dekimai",
+        to="muse",
+        kind="質問",
+        created_at=datetime.now().astimezone().isoformat(timespec="seconds"),
+        body=f"{QUESTION_HEAD}\n{question}",
+        reply_to=ctx.letter_id,
+    )
+    ctx.mailbox.send(letter)
+    return ToolResult(ok=True, output=f"兄に質問の手紙（{letter.id}）を出しました", sent_letter_id=letter.id)
 
 
 TOOL = Tool(
@@ -26,5 +48,6 @@ TOOL = Tool(
     },
     permission=Permission.AUTO,
     run=_run,
+    hints=("兄に聞", "分からな"),
     modes=("madoguchi", "sagyo"),
 )

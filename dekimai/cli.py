@@ -2,6 +2,7 @@
 
     dekimai init-data   データフォルダ（既定 ~/dekimai-data）を作る
     dekimai check       設定とモデル設定を読んで中身を表示する
+    dekimai letter 本文 試しの手紙を郵便受け（mailbox/in/）に置く
     dekimai once        郵便受けを 1 回だけ処理する
     dekimai run         見張りを動かし続ける
     dekimai ask 質問    モデルを 1 回だけ呼んで返事を表示する（つながるかの確認用）
@@ -70,6 +71,27 @@ def _cmd_once(args: argparse.Namespace) -> int:
 
     settings = load_settings(args.settings, repo_root=REPO_ROOT)
     print(f"{Watcher(settings).run_once()} 通処理しました")
+    return 0
+
+
+def _cmd_letter(args: argparse.Namespace) -> int:
+    from dekimai.mailbox import Letter, format_letter, write_atomic
+
+    settings = load_settings(args.settings, repo_root=REPO_ROOT)
+    settings.mailbox_in.mkdir(parents=True, exist_ok=True)
+    letter_id = args.id or datetime.now().strftime("t%m%d%H%M%S")
+    letter = Letter(
+        id=letter_id,
+        sender=args.sender,
+        to="dekimai",
+        kind=args.kind,
+        created_at=datetime.now().astimezone().isoformat(timespec="seconds"),
+        body=args.body,
+        reply_to=args.reply_to,
+    )
+    path = settings.mailbox_in / f"{letter_id}-{args.sender}.md"
+    write_atomic(path, format_letter(letter))  # 一時ファイルに書いてから名前を変える
+    print(f"手紙を置きました: {path}")
     return 0
 
 
@@ -273,6 +295,13 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("init-data", help="データフォルダを作る").set_defaults(func=_cmd_init_data)
     sub.add_parser("check", help="設定を読んで表示する").set_defaults(func=_cmd_check)
+    letter = sub.add_parser("letter", help="試しの手紙を郵便受け（mailbox/in/）に置く")
+    letter.add_argument("body", help="手紙の本文")
+    letter.add_argument("--from", dest="sender", default="muse", help="差出人（既定: muse）")
+    letter.add_argument("--kind", default="質問", help="手紙の種類（既定: 質問）")
+    letter.add_argument("--id", default=None, help="手紙の番号（既定: t と日時）")
+    letter.add_argument("--reply-to", dest="reply_to", default=None, help="どの手紙への返事か（兄の答えを試すとき）")
+    letter.set_defaults(func=_cmd_letter)
     sub.add_parser("once", help="郵便受けを 1 回だけ処理する").set_defaults(func=_cmd_once)
     sub.add_parser("run", help="見張りを動かし続ける").set_defaults(func=_cmd_run)
     ask = sub.add_parser("ask", help="モデルを 1 回だけ呼んで返事を表示する")

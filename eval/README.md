@@ -50,20 +50,34 @@
 
 実機では暫定版の watcher が動いています。新しいハーネスは、同じ評価セットで今の版と同等以上の点数が出るまで実機に入れません。
 
-1. 同じ問題を今の版にも流す（`--target current`）。今の版の inbox.md に手紙を書き、reply.md の返事を同じ基準で採点する
-2. 結果を `eval/results/current-<日付>.json` に残す
-3. 新しい版（`--target new`）の結果と比べ、すべての分類で同等以上なら切り替える（`ready_to_switch`）。権限の分類は 100% が条件
+1. 今の版のフォルダをコピーし、コピーした方の watcher に同じ手紙を流して記録する（`current_bridge.py`）。実機の watcher には向けない
+2. 記録を同じ基準で採点し、`eval/results/current-<日時>.json` に残す（`--target current --recording … --save`）
+3. 新しい版も採点して残し（`--save`）、`--switch-check` で比べる。すべての分類で同等以上、権限の分類が 100% のときだけ「切り替えてよい」と出る
 
-今の版につなぐ部分は、今の版のコードに合わせてこれから書きます。
+今の版では返事の文と memo.md の前後しか見えないので、採点できる検査は `run_eval.py` の `CURRENT_GRADABLE` だけです。
+ほかの検査（道具、確認待ち、読む手の記録、根拠の番号）は飛ばし、飛ばした検査しか無い問題は今の版の合格率に数えません。
+手順の細かいところは [docs/watcher-mac.md](../docs/watcher-mac.md) の 5〜8 にあります。
 
 ## 回し方
 
 ```sh
 python eval/run_eval.py --validate-only   # 問題ファイルの形だけ確かめる
 python eval/run_eval.py --context-only    # 新しい版の文脈が予算に収まるかだけ見る（モデルは呼ばない）
-python eval/run_eval.py                   # 新しい版で採点して前回と比べる（これから実装）
-python eval/run_eval.py --target current  # 今の版で採点する（これから実装）
+python eval/run_eval.py --save            # 新しい版で採点して eval/results/ に残す（Ollama が要る）
+python eval/run_eval.py --cases memory-001,memory-002            # 一部の問題だけ
+python eval/run_eval.py --repeat 3 --temperature 0.2             # 同じ問題を 3 回回してぶれを測る
+python eval/current_bridge.py --scratch --inbox … --reply … --memo … --out eval/results/current-recording.json
+python eval/run_eval.py --target current --recording eval/results/current-recording.json --save
+python eval/run_eval.py --switch-check eval/results/current-….json eval/results/new-….json
 ```
 
-評価では seed を固定し temperature を 0 にして、普段の会話と分けます。
+新しい版の採点では、問題ごとに一時的なデータフォルダを作って見張りに手紙を 1 通ずつ流し、返事・呼び出しの記録・memo.md の前後・作業フォルダ・確認待ちを見ます。
+`pages` の URL は名前引きと接続だけを差し替え、URL の検査（家の中のアドレスを止める）は本物を通します。ネットには出ません。
+
+評価では seed を固定し temperature を 0 にして、普段の会話と分けます。`--repeat` のときは回ごとに seed を 1 ずつ変えます。
+同じ問題で合格と不合格が混ざったら `unstable_cases` に出ます。温度 0 でもぶれが出るかは、Mac で回して確かめます。
+
+根拠の番号は、実在するか（`evidence_valid`）だけでなく、聞かれたことと関係のある行か（`evidence_relevant`）も見ます。
+実在する番号を挙げても、答えと関係のない行なら不合格です。
+
 結果は `eval/results/` に置きます（Git には入れません）。

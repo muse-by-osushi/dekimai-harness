@@ -80,6 +80,12 @@ class ModelConfig:
     """日本語で返すはずか（英語の割合が高ければ打ち切る）。"""
     api_key_env: str | None = None
     """API キーを入れた環境変数の名前。Ollama のようにキーが要らないなら書かない。"""
+    temperature: float | None = None
+    """普段の会話の温度（低いほど返事がぶれにくい）。書かなければ送らず、サーバー側の値になる。
+    Ollama の Modelfile の説明では既定は 0.8。モデルごとの値は ``ollama show <モデル> --parameters`` で見る。
+    評価では呼ぶ側が 0 にする。"""
+    top_p: float | None = None
+    """普段の会話の top_p。書かなければ送らない（Ollama の Modelfile の説明では既定 0.9）。"""
     extra: dict[str, Any] = field(default_factory=dict)
     """上に無い、モデル固有の値。"""
 
@@ -118,6 +124,15 @@ class Settings:
     """作業モードで道具を往復してよい回数（1 タスクあたり）。"""
     max_retries: int = 2
     """検査に落ちたときに差し戻す回数。"""
+    receipt: str = "fixed"
+    """依頼の手紙に、作業の前に置く受付の返事。fixed は決まった短い文（モデルを呼ばない）、
+    model は窓口モードでモデルを呼んで書く、off は置かない。"""
+    memo_only_when_asked: bool = True
+    """手紙が「メモして」「覚えて」などと頼んだときだけ MEMO: を保存する（頼んでいないメモを増やさない）。"""
+    sender_names: dict[str, tuple[str, ...]] = field(
+        default_factory=lambda: {"muse": ("Muse", "兄"), "owner": ("持ち主",)}
+    )
+    """差出人ごとの呼び名。本文の最後の署名が頭の from と食い違ったら返事に注記する。"""
 
     # ---- データの置き場所（data_dir の下に固定の名前で置く） ----
     @property
@@ -197,6 +212,7 @@ def load_model_config(path: Path) -> ModelConfig:
         "reasoning_effort", "tool_calls", "repairs", "max_tools_shown", "keep_alive",
         "on_thinking", "max_thinking_chars", "load_timeout_seconds", "retries",
         "retry_backoff_seconds", "chars_per_token", "expect_japanese", "api_key_env",
+        "temperature", "top_p",
     }
     tool_calls = raw.get("tool_calls", "in_reply_json")
     if tool_calls not in ("in_reply_json", "native_tools"):
@@ -230,6 +246,8 @@ def load_model_config(path: Path) -> ModelConfig:
         chars_per_token=float(raw.get("chars_per_token", 4.0)),
         expect_japanese=bool(raw.get("expect_japanese", True)),
         api_key_env=raw.get("api_key_env"),
+        temperature=float(raw["temperature"]) if "temperature" in raw else None,
+        top_p=float(raw["top_p"]) if "top_p" in raw else None,
         extra={k: v for k, v in raw.items() if k not in known},
     )
 
@@ -255,7 +273,12 @@ def load_settings(path: Path = DEFAULT_SETTINGS_PATH, repo_root: Path | None = N
         morning_summary_at=raw.get("morning_summary_at", "07:30"),
         max_tool_rounds=int(raw.get("max_tool_rounds", 6)),
         max_retries=int(raw.get("max_retries", 2)),
+        receipt=str(raw.get("receipt", "fixed")),
+        memo_only_when_asked=bool(raw.get("memo_only_when_asked", True)),
+        **({"sender_names": {k: tuple(v) for k, v in raw["sender_names"].items()}} if "sender_names" in raw else {}),
     )
+    if settings.receipt not in ("fixed", "model", "off"):
+        raise ConfigError("receipt は fixed / model / off のどれかです")
     if not set(settings.approvers) <= set(settings.known_senders):
         raise ConfigError("approvers は known_senders に含まれている必要があります")
     return settings

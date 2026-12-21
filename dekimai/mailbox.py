@@ -203,18 +203,52 @@ class Mailbox:
         return dest
 
     def next_id(self) -> str:
-        """返事に振る次の番号（out/ と done/ を見て、まだ使っていない 4 桁）。
+        """デキマイが振る次の番号（``d0001`` の形）。
 
-        TODO: 兄が振る番号と衝突しないよう、デキマイ側の番号の付け方を決める。
+        兄が振る番号（``0012`` など数字だけ）と重ならないよう、デキマイの番号は ``d`` で始める。
+        out/ にある返事の番号を見て、まだ使っていない番号を返す。
         """
-        used = []
-        for d in (self.out_dir, self.done_dir):
-            if d.exists():
-                for p in d.glob(f"*{LETTER_SUFFIX}"):
-                    m = re.match(r"(\d+)", p.stem)
-                    if m:
-                        used.append(int(m.group(1)))
-        return f"{(max(used) + 1) if used else 1:04d}"
+        used = [0]
+        if self.out_dir.exists():
+            for p in self.out_dir.glob(f"*{LETTER_SUFFIX}"):
+                m = re.match(r"d(\d+)", p.stem)
+                if m:
+                    used.append(int(m.group(1)))
+        return f"d{max(used) + 1:04d}"
+
+    def hold_path(self, path: Path) -> Path:
+        """頭が読めない手紙を、読まずに held/ へ移す。"""
+        self.held_dir.mkdir(parents=True, exist_ok=True)
+        dest = self.held_dir / path.name
+        if dest.exists():
+            dest = self.held_dir / f"{path.stem}-{datetime.now():%Y%m%d%H%M%S}{LETTER_SUFFIX}"
+        shutil.move(str(path), dest)
+        return dest
+
+    def _letters_in(self, directory: Path) -> list[Letter]:
+        letters: list[Letter] = []
+        if not directory.exists():
+            return letters
+        for p in sorted(directory.iterdir()):
+            if not is_ready_file(p):
+                continue
+            try:
+                letters.append(self.read(p))
+            except (LetterFormatError, OSError, UnicodeDecodeError):
+                continue
+        return letters
+
+    def done_letters(self) -> list[Letter]:
+        """読み終えた手紙（done/）。会話の履歴に使う。"""
+        return self._letters_in(self.done_dir)
+
+    def sent_letters(self) -> list[Letter]:
+        """デキマイが置いた返事（out/）。"""
+        return self._letters_in(self.out_dir)
+
+    def find_done(self, letter_id: str) -> Letter | None:
+        """読み終えた手紙を番号で探す。"""
+        return next((x for x in self.done_letters() if x.id == letter_id), None)
 
     def send(self, letter: Letter) -> Path:
         """返事を out/ に置く（一時ファイルを経由する）。"""

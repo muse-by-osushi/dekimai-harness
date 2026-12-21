@@ -27,5 +27,6 @@ TOOL = Tool(
     parameters={"type": "object", "properties": {}},
     permission=Permission.AUTO,
     run=_run,
+    hints=("今日", "何曜", "曜日", "日時", "時刻", "何時", "何日", "今は"),
     modes=("madoguchi", "sagyo"),
 )

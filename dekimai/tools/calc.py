@@ -74,5 +74,6 @@ TOOL = Tool(
     },
     permission=Permission.AUTO,
     run=_run,
+    hints=("計算", "何人", "いくつ", "何倍", "割", "倍", "足す", "引く", "億", "万", "合計", "平均", "分の", "÷", "×"),
     modes=("madoguchi", "sagyo"),
 )

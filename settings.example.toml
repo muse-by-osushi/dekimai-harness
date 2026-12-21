@@ -29,3 +29,15 @@ max_tool_rounds = 6
 
 # 検査に落ちたときに差し戻す回数
 max_retries = 2
+
+# 依頼の手紙に、作業の前に置く受付の返事。
+# fixed は決まった短い文（モデルを呼ばない）、model は窓口モードでモデルが書く、off は置かない。
+receipt = "fixed"
+
+# 手紙が「メモして」「覚えて」などと頼んだときだけ MEMO: を保存する（頼んでいないメモを増やさない）
+memo_only_when_asked = true
+
+# 差出人ごとの呼び名。本文の最後の署名が頭の from と食い違ったら、返事に注記する。
+[sender_names]
+muse = ["Muse", "兄"]
+owner = ["持ち主"]

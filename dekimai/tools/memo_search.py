@@ -24,5 +24,6 @@ TOOL = Tool(
     },
     permission=Permission.AUTO,
     run=_run,
+    hints=("メモ", "いつ", "覚え", "約束", "予定"),
     modes=("madoguchi", "sagyo"),
 )

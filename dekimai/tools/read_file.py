@@ -32,4 +32,5 @@ TOOL = Tool(
     },
     permission=Permission.AUTO,
     run=_run,
+    hints=("読んで", "開いて", "ファイル", "作業フォルダ", "中身"),
 )
