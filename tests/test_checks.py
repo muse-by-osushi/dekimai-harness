@@ -39,6 +39,13 @@ class NotationTest(unittest.TestCase):
     def test_correct_name(self):
         self.assertEqual(check_names("土曜はテニスの練習です", ["テニス"]), [])
 
+    def test_names_inside_longer_word_are_not_errors(self):
+        # 「テキスト」の「テキス」は「テニス」の 1 文字違いだが、長い語の一部なので誤記ではない
+        self.assertEqual(check_names("ページのテキストを読みます", ["テニス"]), [])
+        self.assertEqual(check_names("Museum に行く", ["Muse"]), [])
+        self.assertEqual(check_names("Mise から聞いた", ["Muse"])[0].check, "name_dictionary")
+        self.assertEqual(len(check_names("テキス、です", ["テニス"])), 1)
+
     def test_simplified_hanzi(self):
         # 暫定版のメモに「之约」が混ざった
         self.assertEqual(check_hanzi("テニス之约")[0].check, "hanzi_check")

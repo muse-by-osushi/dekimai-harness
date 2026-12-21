@@ -67,10 +67,28 @@ def _hamming_one(a: str, b: str) -> bool:
     return len(a) == len(b) and sum(x != y for x, y in zip(a, b)) == 1
 
 
+def _script(ch: str) -> str:
+    """語の切れ目を見るための文字の種類（カタカナ、英数字、それ以外）。"""
+    if "\u30a0" <= ch <= "\u30ff" or ch == "ー":
+        return "katakana"
+    if ch.isascii() and ch.isalnum():
+        return "ascii"
+    return ""
+
+
+def _inside_longer_word(text: str, start: int, end: int) -> bool:
+    """text[start:end] の前か後ろに、同じ種類の文字が続いているか（長い語の一部か）。"""
+    before = _script(text[start - 1]) if start > 0 else ""
+    after = _script(text[end]) if end < len(text) else ""
+    first, last = _script(text[start]), _script(text[end - 1])
+    return bool((before and before == first) or (after and after == last))
+
+
 def check_names(text: str, dictionary: Iterable[str]) -> list[Problem]:
     """辞書の固有名詞と 1 文字だけ違う語があれば差し戻す。
 
     同じ長さで 1 文字違いだけを見る（「テニス」と「デニス」）。
+    長い語の一部は見ない（「テキスト」の「テキス」は「テニス」の誤記ではない）。
     TODO: 1 文字の抜けや足しも見るか、誤検知の多さを評価セットで確かめて決める。
     """
     problems: list[Problem] = []
@@ -80,7 +98,7 @@ def check_names(text: str, dictionary: Iterable[str]) -> list[Problem]:
             continue
         for i in range(len(text) - n + 1):
             chunk = text[i : i + n]
-            if chunk != word and _hamming_one(chunk, word):
+            if chunk != word and _hamming_one(chunk, word) and not _inside_longer_word(text, i, i + n):
                 problems.append(Problem("name_dictionary", f"「{chunk}」は「{word}」の書き間違いではありませんか"))
                 break
     return problems
