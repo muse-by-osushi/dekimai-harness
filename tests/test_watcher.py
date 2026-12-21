@@ -171,6 +171,17 @@ class LetterFlowTest(WatcherTestBase):
         self.assertIn("m99", caller.calls[1]["messages"][-1]["content"])  # 差し戻しの文
         self.assertIn("月曜", self.replies_to(letter.id)[0].body)
 
+    def test_new_memo_number_is_sent_back_with_how_to_write_memo(self):
+        line = 'MEMO: {"kind": "fact", "content": "公園は火曜が休み"}'
+        caller = FakeCaller("公園は火曜が休みとメモします [m9]。", f"メモに書きます。\n{line}")
+        w = self.watcher(caller)
+        self.post("公園は火曜が休みだと覚えておいて", kind="依頼")
+        w.run_once()
+        back = caller.calls[1]["messages"][-1]["content"]
+        self.assertIn("番号を付けません", back)
+        self.assertIn("MEMO:", back)
+        self.assertIn("公園は火曜が休み", self.memo_path.read_text(encoding="utf-8"))
+
     def test_gives_up_after_retries(self):
         w = self.watcher(FakeCaller("[m99]", "[m98]", "[m97]"))
         letter = self.post("図書館の休みは？")

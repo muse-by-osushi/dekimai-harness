@@ -473,7 +473,14 @@ class Watcher:
         if not reply.text.strip() and not (reply.read_urls or reply.tool_calls or reply.memo_proposals):
             problems.append(Problem("empty", "返事が空です。兄への返事を文章で書いてください"))
         problems += check_length(reply)
-        problems += check_evidence(reply, memo_ids)
+        evidence = check_evidence(reply, memo_ids)
+        if evidence and memo_allowed and not reply.memo_proposals:
+            # メモを頼まれた手紙で、まだ無い番号（これから書くメモのつもり）を書いたとき。
+            # 番号だけを差し戻すと、関係のない今ある番号に付け替えてしまうので、書き方まで伝える。
+            evidence = [Problem("evidence", evidence[0].message + "。これから書くメモには番号を付けません。"
+                                "番号を消し、次の行に MEMO: {\"kind\": \"fact\", \"content\": \"覚えること\"} の形で書いてください"
+                                "（約束なら kind は promise で when に年月日）")]
+        problems += evidence
         if memo_allowed:
             problems += check_promises_have_when(reply)
         problems += check_names(reply.text, self.settings.name_dictionary)
