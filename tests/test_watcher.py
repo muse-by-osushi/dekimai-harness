@@ -249,6 +249,24 @@ class ReadTest(WatcherTestBase):
         self.assertNotIn("今日は晴れでした", log)  # 本文は記録に残さない
         self.assertTrue(all("今日は晴れでした" not in x.body for x in self.sent()))
 
+    def test_refusal_without_read_gets_one_nudge(self):
+        url = "https://example.com/note"
+        caller = FakeCaller("そのページにはアクセスできません。", f"READ: {url}", "晴れの日の話でした。")
+        w = self.watcher(caller, fetcher=no_net_fetcher({url: self.PAGE}))
+        letter = self.post(f"このページを読んで感想を教えて。 {url}")
+        w.run_once()
+        self.assertIn(f"READ: {url}", caller.calls[1]["messages"][-1]["content"])
+        self.assertIn("晴れ", self.replies_to(letter.id)[0].body)
+
+    def test_nudge_is_only_once(self):
+        url = "https://example.com/note"
+        caller = FakeCaller("読めません。", "やはり読めません。")
+        w = self.watcher(caller, fetcher=no_net_fetcher({url: self.PAGE}))
+        letter = self.post(f"このページを読んで {url}")
+        w.run_once()
+        self.assertEqual(len(caller.calls), 2)
+        self.assertIn("やはり読めません", self.replies_to(letter.id)[0].body)
+
     def test_home_network_url_is_refused(self):
         url = "http://192.168.1.10/admin"
         w = self.watcher(FakeCaller(f"READ: {url}"))

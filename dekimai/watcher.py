@@ -38,7 +38,8 @@ import ssl
 import sys
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+import re
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
@@ -78,6 +79,9 @@ MEMO_REQUEST_WORDS: tuple[str, ...] = ("メモ", "覚え", "記録", "記憶", "
 """手紙がメモを頼んでいるかを見る言葉（``memo_only_when_asked`` のとき）。"""
 
 RECEIPT_TEXT = "受け取りました。これから取りかかります。"
+_URL_RE = re.compile(r"https?://[^\s<>「」（）()]+")
+READ_NUDGE = ("手紙に URL があります。ページはあなたの代わりに見張りが取って、本文を渡します。"
+              "読むなら、ほかには何も書かずに READ: {url} の 1 行だけを書いてください。")
 OVERFLOW_ANSWER = "手紙が長すぎて読みきれませんでした。短く分けて送ってください。"
 TOOLS_STOPPED_ANSWER = "道具を何度も使いましたが、終わりまでたどり着けなかったので止めました。"
 ASKED_MUSE_ANSWER = "分からないところがあるので、兄に聞いています。答えが来たら続きをやります。"
@@ -328,6 +332,7 @@ class Watcher:
         page: Page | None = None
         last_text = ""
         proposed: set[str] = set()
+        read_nudged = False
 
         for _ in range(s.max_tool_rounds + 2):
             task_notes = "\n".join(notes + ([TOOL_NOTES_TRAILER] if notes and page is None else []))
@@ -341,6 +346,16 @@ class Watcher:
             if reply is None:
                 trace.gave_up = True
                 return Outcome(GIVE_UP_ANSWER, TaskState.STOPPED)
+            # 手紙に URL があるのに READ を書かず「読めません」と答えたら、1 回だけ READ の書き方を伝える
+            letter_urls = _URL_RE.findall(letter.body)
+            if page is None and letter_urls and not read_nudged and not (reply.read_urls or reply.tool_calls):
+                read_nudged = True
+                trace.retries += 1
+                nudged = replace(built, messages=[*built.messages, {"role": "assistant", "content": reply.text},
+                                                  {"role": "user", "content": READ_NUDGE.format(url=letter_urls[0])}])
+                again = self._call_checked(nudged, trace, task.id, page, memo_allowed, openai_tools)
+                if again is not None:
+                    reply = again
             if reply.text.strip():
                 last_text = reply.text.strip()
                 trace.final_evidence = list(reply.evidence)
