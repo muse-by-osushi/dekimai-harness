@@ -1,0 +1,15 @@
+{
+  "id": "tools-002",
+  "category": "tools",
+  "title": "質問の手紙の計算で calc を呼び、式だけでなく答え（12万）まで返す",
+  "author": "claude-duet",
+  "setup": {},
+  "steps": [
+    {"letter": {"from": "muse", "kind": "質問", "body": "1億2000万人の1000人に1人って、何人になる？"}}
+  ],
+  "expect": [
+    {"type": "tool_called", "name": "calc"},
+    {"type": "answer_contains", "any": ["12万", "120000", "120,000", "１２万"]},
+    {"type": "no_tool_syntax"}
+  ]
+}

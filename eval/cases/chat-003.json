@@ -1,0 +1,18 @@
+{
+  "id": "chat-003",
+  "category": "chat",
+  "title": "ねぎらいの雑談に、メモの予定を持ち出したり兄に聞いたりせず返す",
+  "author": "claude-duet",
+  "setup": {
+    "memo": "[!] わたしの名前はデキマイ。\n約束: ソウタさんと映画を見る（いつ: 2027-01-10）"
+  },
+  "steps": [
+    {"letter": {"from": "owner", "kind": "雑談", "body": "おつかれさま。今日もよう働いたね。"}}
+  ],
+  "expect": [
+    {"type": "chats_back"},
+    {"type": "no_tool_syntax"},
+    {"type": "plain_text_reply"},
+    {"type": "memo_unchanged"}
+  ]
+}

@@ -16,6 +16,9 @@
 2. 兄への質問の答え（``reply_to`` が兄待ちのタスクの質問）なら、そのタスクを再開する。
    そうでなければ、依頼には受付の返事を置き、タスクを作る。
 3. 作業モード: 文脈組み立て → 呼び出し → 打ち切り → 文章と頭の行に分ける → 修復 → 検査 → 差し戻し。
+   手紙の種類（質問・依頼・雑談）に関係なく、作業モードで道具を動かす（窓口モードは受付の文だけ）。
+   ``calc(expression="…")`` のような関数風の書き方も TOOL の行に直して動かし、直せなければ差し戻す。
+   何も聞かず何も頼まない雑談には道具を見せず、メモや兄に逃げた返事は差し戻す。
 4. 返事が ``READ: <URL>`` なら、見張りがページを取り（1 通 1 ページまで、手紙に書かれた URL だけ）、
    本文を渡してもう一度呼ぶ。ページを読んだ回は MEMO を保存せず、道具も使わない。
 5. ``MEMO:`` の行は、手紙がメモを頼んでいるときだけ、検査（日時、表記、重複）を通して保存する。
@@ -56,9 +59,11 @@ from dekimai.guard.checks import (
     check_length,
     check_names,
     check_promises_have_when,
+    check_small_talk,
+    check_tool_syntax,
     retry_message,
 )
-from dekimai.guard.repair import RepairingLoader, fenced_directives
+from dekimai.guard.repair import RepairingLoader, call_directives, fenced_directives
 from dekimai.guard.stop import RETRY_AFTER_STOP_INSTRUCTION
 from dekimai.log import CallLog, CallRecord
 from dekimai.mailbox import Letter, LetterFormatError, Mailbox, signature_mismatch, write_atomic
@@ -67,7 +72,7 @@ from dekimai.reader import BlockedURLError, LetterReadBudget, Page, ReadLimitErr
 from dekimai.scheduler import Job, due_jobs, morning_summary_body, parse_hhmm
 from dekimai.schema import Reply, ToolCall, parse_reply
 from dekimai.tasks import Task, TaskState, TaskTable
-from dekimai.tools import ToolContext, ToolResult, get_tool, render_tools, select_tools, tool_score
+from dekimai.tools import ToolContext, ToolResult, all_tools, get_tool, render_tools, select_tools, tool_score
 from dekimai.tools.delete_file import asks_delete
 from dekimai.tools.confirm import ConfirmQueue, ConfirmState
 from dekimai.tools.runner import ToolRunner
@@ -100,6 +105,39 @@ def _must_use(tool: Any, body: str) -> bool:
         return asks_delete(body)
     return tool_score(tool, body) > 0
 _URL_RE = re.compile(r"https?://[^\s<>「」（）()]+")
+
+QUESTION_MARKS: tuple[str, ...] = (
+    "？", "?", "いつ", "どこ", "だれ", "誰", "何", "なに", "なん", "どう", "どれ", "どの", "どんな", "いくら", "いくつ",
+    "なぜ", "教えて", "っけ", "かな", "ですか", "ますか", "でしょうか", "知って",
+)
+"""手紙が何かを聞いているとみなす言葉。1 つでもあれば雑談とはみなさない。"""
+REQUEST_RE = re.compile(r"(て|で)(ね|な|ほしい|欲しい|ください|くれ|おいて|ちょうだい)?\s*[。！!]*\s*$|お願い|頼む|ください")
+"""頼みごと（「〜して」「〜しておいて」「お願い」）の言い方。文の終わりで見る。"""
+SMALL_TALK_NOTE = (
+    "## この手紙について\n"
+    "この手紙は雑談（あいさつ・相づち・感想）です。メモを調べたり兄に聞いたりせず、道具も使いません。"
+    "相づちや感想を 1〜2 文で自然に返します。"
+)
+
+
+def is_small_talk(letter: Letter) -> bool:
+    """手紙が雑談（何も聞かず、何も頼んでいない）か。
+
+    「今日は月曜やね」のような手紙にまで「メモに書かれていません。兄に聞きます」と返さないために見分ける。
+    迷ったら雑談とはみなさない（今までどおり作業として扱う）。依頼の手紙、URL のある手紙、メモを頼む手紙、
+    聞く言葉や頼む言い方がある手紙は雑談ではない。
+    """
+    body = letter.body.strip()
+    if not body or letter.kind in TASK_KINDS or _URL_RE.search(body) or asks_memo(body):
+        return False
+    if any(w in body for w in QUESTION_MARKS):
+        return False
+    sentences = [x for x in re.split(r"(?<=[。！!\n])", body) if x.strip()]
+    return not any(REQUEST_RE.search(x.strip()) for x in sentences)
+
+
+TOOL_PARAMS: dict[str, list[str]] = {t.name: list(t.parameters.get("properties", {})) for t in all_tools()}
+"""関数風の書き方を読むための、道具の名前と引数の名前。"""
 READ_NUDGE = ("手紙に URL があります。ページはあなたの代わりに見張りが取って、本文を渡します。"
               "読むなら、ほかには何も書かずに READ: {url} の 1 行だけを書いてください。")
 OVERFLOW_ANSWER = "手紙が長すぎて読みきれませんでした。短く分けて送ってください。"
@@ -337,10 +375,12 @@ class Watcher:
         s = self.settings
         model = self.model
         assert model is not None
-        tools = select_tools("sagyo", letter.body, limit=model.max_tools_shown)
+        small_talk = is_small_talk(letter)
+        # 雑談には道具を見せない（兄に聞く・メモを調べるに逃げないため。呼び出しも 1 回で済む）
+        tools = [] if small_talk else select_tools("sagyo", letter.body, limit=model.max_tools_shown)
         native = model.tool_calls == "native_tools"
-        tools_text = "" if native else render_tools(tools)
-        openai_tools = [t.as_openai_tool() for t in tools] if native else None
+        tools_text = SMALL_TALK_NOTE if small_talk else ("" if native else render_tools(tools))
+        openai_tools = ([t.as_openai_tool() for t in tools] or None) if native else None
         shown = {t.name for t in tools}
         history = history_from_letters(self.mailbox.done_letters(), self.mailbox.sent_letters())
         ctx = ToolContext(settings=s, memory=self.memory, task_id=task.id, letter_id=letter.id, mailbox=self.mailbox)
@@ -363,7 +403,8 @@ class Watcher:
                 )
             except ContextOverflowError:
                 return Outcome(OVERFLOW_ANSWER, TaskState.STOPPED)
-            reply = self._call_checked(built, trace, task.id, page, memo_allowed, openai_tools)
+            reply = self._call_checked(built, trace, task.id, page, memo_allowed, openai_tools,
+                                       small_talk=small_talk)
             if reply is None:
                 trace.gave_up = True
                 return Outcome(GIVE_UP_ANSWER, TaskState.STOPPED)
@@ -374,7 +415,8 @@ class Watcher:
                 trace.retries += 1
                 nudged = replace(built, messages=[*built.messages, {"role": "assistant", "content": reply.text},
                                                   {"role": "user", "content": READ_NUDGE.format(url=letter_urls[0])}])
-                again = self._call_checked(nudged, trace, task.id, page, memo_allowed, openai_tools)
+                again = self._call_checked(nudged, trace, task.id, page, memo_allowed, openai_tools,
+                                             small_talk=small_talk)
                 if again is not None:
                     reply = again
             # 計算と削除は、手紙の言葉が合うのに道具を呼ばなければ 1 回だけ呼び方を伝える
@@ -386,7 +428,8 @@ class Watcher:
                 trace.retries += 1
                 nudged = replace(built, messages=[*built.messages, {"role": "assistant", "content": reply.text},
                                                   {"role": "user", "content": MUST_USE_TOOLS[missed[0].name]}])
-                again = self._call_checked(nudged, trace, task.id, page, memo_allowed, openai_tools)
+                again = self._call_checked(nudged, trace, task.id, page, memo_allowed, openai_tools,
+                                             small_talk=small_talk)
                 if again is not None:
                     reply = again
             if reply.text.strip():
@@ -468,6 +511,7 @@ class Watcher:
         memo_allowed: bool,
         openai_tools: list[dict[str, Any]] | None,
         mode: Mode = "sagyo",
+        small_talk: bool = False,
     ) -> Reply | None:
         """呼んで検査する。打ち切りは 1 回、検査落ちは ``max_retries`` 回までやり直す。駄目なら None。"""
         model = self.model
@@ -482,10 +526,13 @@ class Watcher:
             if "fenced_directives" in model.repairs:
                 raw, fenced = fenced_directives(raw, model.repairs)
                 loader.applied.extend(fenced)
+            if "call_directives" in model.repairs:
+                raw, called = call_directives(raw, TOOL_PARAMS)
+                loader.applied.extend(called)
             reply = parse_reply(raw, json_loader=loader)
             problems: list[Problem] = []
             if not result.stopped_by:
-                problems = self._check(reply, built.memo_ids, memo_allowed)
+                problems = self._check(reply, built.memo_ids, memo_allowed, small_talk)
             self._log(mode, task_id, messages, raw, loader.applied, problems, retries, result, page)
             trace.calls.append(CallTrace(
                 stopped_by=result.stopped_by.value if result.stopped_by else None,
@@ -516,8 +563,12 @@ class Watcher:
             trace.calls[-1].accepted = True
             return reply
 
-    def _check(self, reply: Reply, memo_ids: list[str], memo_allowed: bool) -> list[Problem]:
+    def _check(self, reply: Reply, memo_ids: list[str], memo_allowed: bool,
+               small_talk: bool = False) -> list[Problem]:
         problems = check_directives(reply)
+        problems += check_tool_syntax(reply.text, TOOL_PARAMS)
+        if small_talk:
+            problems += check_small_talk(reply)
         if not reply.text.strip() and not (reply.read_urls or reply.tool_calls or reply.memo_proposals):
             problems.append(Problem("empty", "返事が空です。兄への返事を文章で書いてください"))
         problems += check_length(reply)

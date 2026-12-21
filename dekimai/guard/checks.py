@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+import re
 
 from dekimai.schema import Reply
 
@@ -115,6 +116,35 @@ def check_hanzi(text: str) -> list[Problem]:
     found = sorted({ch for ch in text if ch in SIMPLIFIED_ONLY})
     if found:
         return [Problem("hanzi_check", f"日本語に無い漢字「{''.join(found)}」が混ざっています。日本語で書き直してください")]
+    return []
+
+
+def check_tool_syntax(text: str, tool_names: Iterable[str]) -> list[Problem]:
+    """道具の呼び出しが ``calc(...)`` のような関数風の書き方で文章に残っていれば差し戻す。
+
+    読める書き方はハーネスが TOOL の行に直す（``guard.repair.call_directives``）ので、ここに残るのは
+    直せなかったもの。そのまま返事に出すと、道具が動かないうえに書き方が兄に漏れる。
+    """
+    names = sorted(set(tool_names), key=len, reverse=True)
+    if not names:
+        return []
+    pattern = re.compile(r"(?<![A-Za-z0-9_])(" + "|".join(re.escape(n) for n in names) + r")[（(]")
+    m = pattern.search(text)
+    if m:
+        return [Problem("tool_syntax", f"{m.group(1)}(...) の書き方では道具は動きません。文章には書かず、"
+                                       f'TOOL: {{"name": "{m.group(1)}", "arguments": {{...}}}} の 1 行で呼んでください')]
+    return []
+
+
+SMALL_TALK_DODGES: tuple[str, ...] = ("メモに", "メモには", "記録されて", "記録にありません", "兄に聞")
+"""雑談への返事に出てきたら、メモや兄に逃げたとみなす言い方。"""
+
+
+def check_small_talk(reply: Reply) -> list[Problem]:
+    """雑談の手紙への返事で、メモを調べたり兄に聞こうとしたりしていれば差し戻す。"""
+    if reply.tool_calls or reply.read_urls or any(w in reply.text for w in SMALL_TALK_DODGES):
+        return [Problem("small_talk", "これは雑談です。メモを調べたり兄に聞いたりせず、道具も使わずに、"
+                                      "相づちや感想を 1〜2 文で自然に返してください")]
     return []
 
 

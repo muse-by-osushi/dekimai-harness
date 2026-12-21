@@ -7,6 +7,8 @@ from dekimai.guard.checks import (
     check_length,
     check_names,
     check_promises_have_when,
+    check_small_talk,
+    check_tool_syntax,
 )
 from dekimai.schema import parse_reply
 
@@ -56,3 +58,16 @@ class NotationTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ToolSyntaxAndSmallTalkCheckTest(unittest.TestCase):
+    def test_leftover_function_style_is_a_problem(self):
+        self.assertEqual(check_tool_syntax("calc(1, 2) です", ["calc", "now"])[0].check, "tool_syntax")
+        self.assertEqual(check_tool_syntax("12 万人です。", ["calc"]), [])
+        self.assertEqual(check_tool_syntax("right now (ish)", ["now"]), [])
+
+    def test_small_talk_dodges(self):
+        self.assertEqual(check_small_talk(parse_reply("メモに書かれていません。"))[0].check, "small_talk")
+        self.assertEqual(check_small_talk(parse_reply("兄に聞くことにします。"))[0].check, "small_talk")
+        self.assertTrue(check_small_talk(parse_reply('TOOL: {"name": "now", "arguments": {}}')))
+        self.assertEqual(check_small_talk(parse_reply("そうですね、月曜日ですね。")), [])

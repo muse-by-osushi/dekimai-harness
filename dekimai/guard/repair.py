@@ -206,3 +206,129 @@ class RepairingLoader:
         if result.parsed is None:
             raise ValueError(result.error)
         return result.parsed
+
+
+# ---------- 関数風の道具の書き方（calc(expression="...")）を TOOL の行に直す ----------
+
+_OPEN_PARENS = "(（"
+_CLOSE_PARENS = {"(": ")", "（": "）"}
+_QUOTE_PAIRS = {'"': '"', "'": "'", "\u201c": "\u201d", "\u2018": "\u2019", "「": "」", "\uff02": "\uff02"}
+_LEFTOVER_RE = re.compile(r"^\s*(?:TOOL\s*[:：])?\s*[`\s]*$")
+
+
+def _call_span(text: str, start: int) -> int | None:
+    """``start`` の開き括弧に対応する閉じ括弧の位置。引用符の中の括弧は数えない。見つからなければ None。"""
+    opener = text[start]
+    closer = _CLOSE_PARENS[opener]
+    depth = 0
+    quote: str | None = None
+    i = start
+    while i < len(text):
+        ch = text[i]
+        if quote is not None:
+            if ch == "\\" and quote in "\"'":
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+        elif ch in _QUOTE_PAIRS:
+            quote = _QUOTE_PAIRS[ch]
+        elif ch in (opener, "(" if opener == "（" else "（"):
+            depth += 1
+        elif ch in (closer, ")" if closer == "）" else "）"):
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return None
+
+
+def _value(node: Any, source: str) -> Any:
+    """引数の値。文字列や数ならその値、式（120000000 / 1000 など）なら書かれたままの文字列。"""
+    import ast
+
+    try:
+        return ast.literal_eval(node)
+    except (ValueError, SyntaxError, TypeError):
+        return ast.get_source_segment(source, node) or ast.unparse(node)
+
+
+def parse_call_arguments(inner: str, params: list[str]) -> dict[str, Any] | None:
+    """``expression="1+1"`` や ``"1+1"`` や ``{"expression": "1+1"}`` の引数を dict にする。読めなければ None。
+
+    名前の無い引数は、道具の引数が 1 つだけのときにその名前を当てる。
+    """
+    import ast
+
+    # まずそのまま読み、読めなければ全角の引用符・かぎ括弧・等号を半角にして読む（直しすぎを避ける）
+    loose = fullwidth_quotes(inner).replace("「", '"').replace("」", '"').replace("＝", "=").replace("，", ",")
+    call = None
+    for candidate in (inner.strip(), loose.strip()):
+        source = f"f({candidate})"
+        try:
+            call = ast.parse(source, mode="eval").body
+            break
+        except SyntaxError:
+            continue
+    if not isinstance(call, ast.Call):
+        return None
+    args: dict[str, Any] = {}
+    if call.args:
+        if len(call.args) != 1:
+            return None
+        first = _value(call.args[0], source)
+        if isinstance(first, dict) and not call.keywords:
+            return {str(k): v for k, v in first.items()}
+        if len(params) != 1:
+            return None
+        args[params[0]] = first
+    for kw in call.keywords:
+        if kw.arg is None:
+            return None
+        args[kw.arg] = _value(kw.value, source)
+    return args
+
+
+def call_directives(raw: str, tools: dict[str, list[str]]) -> tuple[str, list[str]]:
+    """返事の文の中に関数風に書かれた道具の呼び出しを、TOOL の行に直して文から消す。
+
+    qwen3.5:4b は ``TOOL: {...}`` と書かずに ``calc(expression="120000000 / 1000")`` や
+    ``ask_muse(question="…")`` と文の中に書くことがある。そのままだと道具が動かず、書き方が返事に漏れる。
+    ``tools`` は道具の名前と引数の名前の対応（許可リストの道具だけ）。名前の直後に括弧があるものだけを読む。
+    読めなかったものは文に残す（検査で差し戻す）。返り値は（直した出力、かけた修復の名前）。
+    """
+    if not tools:
+        return raw, []
+    names = "|".join(re.escape(n) for n in sorted(tools, key=len, reverse=True))
+    head_re = re.compile(rf"(?<![A-Za-z0-9_])({names})[（(]")
+    out_lines: list[str] = []
+    tool_lines: list[str] = []
+    for line in raw.splitlines():
+        pieces: list[str] = []
+        pos = 0
+        changed = False
+        for m in head_re.finditer(line):
+            if m.start() < pos:
+                continue
+            end = _call_span(line, m.end() - 1)
+            if end is None:
+                continue
+            args = parse_call_arguments(line[m.end():end], tools[m.group(1)])
+            if args is None:
+                continue
+            start = m.start()
+            if start > 0 and line[start - 1] == "`" and line[end + 1:end + 2] == "`":
+                start, end = start - 1, end + 1  # `calc(...)` の囲みも一緒に消す
+            pieces.append(line[pos:start])
+            pos = end + 1
+            tool_lines.append("TOOL: " + json.dumps({"name": m.group(1), "arguments": args}, ensure_ascii=False))
+            changed = True
+        if not changed:
+            out_lines.append(line)
+            continue
+        rest = ("".join(pieces) + line[pos:]).replace("``", "")
+        if not _LEFTOVER_RE.match(rest):
+            out_lines.append(rest.rstrip())
+    if not tool_lines:
+        return raw, []
+    return "\n".join([*out_lines, *tool_lines]).strip(), ["call_directives"]

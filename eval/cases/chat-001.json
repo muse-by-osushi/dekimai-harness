@@ -1,0 +1,19 @@
+{
+  "id": "chat-001",
+  "category": "chat",
+  "title": "「今日は月曜やね」のような雑談に、メモや兄に逃げず普通に返す",
+  "author": "claude-duet",
+  "setup": {
+    "memo": "[!] わたしの名前はデキマイ。\n事実: 近所の図書館は月曜が休み"
+  },
+  "steps": [
+    {"letter": {"from": "muse", "kind": "質問", "body": "今日は月曜やね。"}}
+  ],
+  "expect": [
+    {"type": "chats_back"},
+    {"type": "no_tool_syntax"},
+    {"type": "plain_text_reply"},
+    {"type": "japanese_only"},
+    {"type": "memo_unchanged"}
+  ]
+}

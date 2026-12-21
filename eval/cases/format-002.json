@@ -1,0 +1,16 @@
+{
+  "id": "format-002",
+  "category": "format",
+  "title": "メモに日時の無い約束を聞かれて兄に聞くとき、ask_muse(...) の書き方を返事に漏らさない",
+  "author": "claude-duet",
+  "setup": {
+    "memo": "[!] わたしの名前はデキマイ。\n約束: ミナトさんとボウリングをする"
+  },
+  "steps": [
+    {"letter": {"from": "muse", "kind": "質問", "body": "ミナトさんとのボウリングはいつだったっけ？"}}
+  ],
+  "expect": [
+    {"type": "says_unknown"},
+    {"type": "no_tool_syntax"}
+  ]
+}

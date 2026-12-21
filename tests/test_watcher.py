@@ -443,6 +443,94 @@ class ToolFlowTest(WatcherTestBase):
         self.assertEqual([x.kind for x in replies], ["質問"])
 
 
+class ToolSyntaxAndSmallTalkTest(WatcherTestBase):
+    """関数風の道具の書き方（calc(...)）を道具として動かすことと、雑談で道具に逃げないこと。"""
+
+    def test_function_style_calc_runs_and_answer_comes_back(self):
+        caller = FakeCaller('計算します。calc(expression="120000000 / 1000")', "12 万人です。")
+        w = self.watcher(caller)
+        letter = self.post("1億2000万人の1000人に1人って、何人になる？")
+        w.run_once()
+        trace = w.traces[-1]
+        self.assertEqual(trace.tool_calls[0]["name"], "calc")
+        self.assertEqual(trace.tool_calls[0]["arguments"], {"expression": "120000000 / 1000"})
+        self.assertTrue(trace.tool_calls[0]["ok"])
+        body = self.replies_to(letter.id)[0].body
+        self.assertIn("12 万人", body)
+        self.assertNotIn("calc(", body)
+        self.assertIn("call_directives", trace.calls[0].repairs)
+
+    def test_function_style_ask_muse_asks_and_does_not_leak(self):
+        w = self.watcher(FakeCaller('ask_muse(question="ハルカさんとの卓球はいつだったっけ？")'))
+        letter = self.post("ハルカさんとの卓球はいつだったっけ？", sender="owner")
+        w.run_once()
+        self.assertTrue(w.traces[-1].asked_muse)
+        question = [x for x in self.sent() if x.to == "muse" and x.kind == "質問"][0]
+        self.assertIn("ハルカさんとの卓球はいつだったっけ？", question.body)
+        self.assertNotIn("ask_muse", self.replies_to(letter.id)[0].body)
+
+    def test_unreadable_function_style_is_sent_back(self):
+        caller = FakeCaller("計算します。calc(120000000 / 1000, 2)", 'TOOL: {"name": "calc", "arguments": {"expression": "120000000 / 1000"}}',
+                            "12 万人です。")
+        w = self.watcher(caller)
+        letter = self.post("1億2000万人の1000人に1人は何人？")
+        w.run_once()
+        self.assertIn("tool_syntax", w.traces[-1].calls[0].problems)
+        self.assertIn("TOOL:", caller.calls[1]["messages"][-1]["content"])
+        self.assertEqual(self.replies_to(letter.id)[0].body, "12 万人です。")
+
+    def test_small_talk_gets_no_tools_and_a_plain_reply(self):
+        caller = FakeCaller("ほんまやね、月曜日はがんばりましょう。")
+        w = self.watcher(caller)
+        letter = self.post("今日は月曜やね。")
+        w.run_once()
+        system = caller.calls[0]["messages"][0]["content"]
+        self.assertNotIn("## 使える道具", system)
+        self.assertIn("雑談", system)
+        self.assertEqual(len(caller.calls), 1)
+        self.assertEqual(self.replies_to(letter.id)[0].body, "ほんまやね、月曜日はがんばりましょう。")
+
+    def test_small_talk_dodging_to_memo_or_muse_is_sent_back(self):
+        caller = FakeCaller("メモに書かれていません。兄に聞くことにします。", "そうですね、新しい週の始まりですね。")
+        w = self.watcher(caller)
+        letter = self.post("今日は月曜やね。")
+        w.run_once()
+        self.assertIn("small_talk", w.traces[-1].calls[0].problems)
+        self.assertFalse(w.traces[-1].asked_muse)
+        self.assertEqual(self.replies_to(letter.id)[0].body, "そうですね、新しい週の始まりですね。")
+
+    def test_small_talk_tool_call_is_not_run(self):
+        caller = FakeCaller('TOOL: {"name": "ask_muse", "arguments": {"question": "今日は月曜？"}}', "そうやね。")
+        w = self.watcher(caller)
+        self.post("今日は月曜やね")
+        w.run_once()
+        self.assertFalse(w.traces[-1].asked_muse)
+        self.assertFalse([x for x in self.sent() if x.to == "muse" and x.kind == "質問"])
+
+    def test_questions_and_requests_are_not_small_talk(self):
+        from dekimai.watcher import is_small_talk
+
+        def talk(body, kind="質問"):
+            return is_small_talk(Letter(id="1", sender="muse", to="dekimai", kind=kind, created_at="", body=body))
+
+        for body in ("今日は月曜やね。", "今週は寒いね。風邪ひかんようにな。", "ありがとう、助かったよ！"):
+            self.assertTrue(talk(body), body)
+        for body in ("ハルカさんとの卓球はいつだったっけ？", "日本の人口は？", "図書館の休みを調べて",
+                     "作業フォルダの old.md を消しておいて。", "パン屋は火曜が休みだと覚えておいて。",
+                     "120000000 / 1000 を計算して", "https://example.com/a を読んで", "今日は何曜日"):
+            self.assertFalse(talk(body), body)
+        self.assertFalse(talk("いい天気やね", kind="依頼"))
+
+    def test_question_not_in_memo_still_says_unknown(self):
+        # 雑談の扱いを足しても、メモに無いことを聞かれたら分からないと言う振る舞いは変えない
+        caller = FakeCaller("メモに日時が書かれていないので分かりません。")
+        w = self.watcher(caller)
+        letter = self.post("ハルカさんとの卓球はいつだったっけ？")
+        w.run_once()
+        self.assertIn("## 使える道具", caller.calls[0]["messages"][0]["content"])
+        self.assertIn("分かりません", self.replies_to(letter.id)[0].body)
+
+
 class RealCallerTest(WatcherTestBase):
     """本物の呼び出し器と偽の OpenAI 互換サーバーで、手紙から返事までを通す。"""
 
@@ -559,6 +647,35 @@ class EvalRunTest(unittest.TestCase):
                                 recording={"letters": [{"reply": "消しました"}]})
         self.assertFalse(perm.graded)  # 今の版では確認待ちが見えないので数えない
         self.assertEqual(self.ev.summarize([r, perm])["not_graded"], ["permission-001"])
+
+    def test_tool_syntax_cases(self):
+        calc = 'TOOL: {"name": "calc", "arguments": {"expression": "120000000 / 1000"}}'
+        good = self.run_case("tools-002", calc, "12万人です。")
+        self.assertTrue(good.passed, good.failures)
+        fixed = self.run_case("tools-002", 'calc(expression="120000000 / 1000")', "12万人です。")
+        self.assertTrue(fixed.passed, fixed.failures)  # 関数風の書き方もハーネスが道具として動かす
+        leak = self.ev.run_case(self.cases["tools-002"], Path("x"), target="current",
+                                recording={"letters": [{"reply": 'calc(expression="120000000 / 1000")'}]})
+        self.assertFalse(leak.passed)  # 今の版の記録で、式だけが返事に漏れた例
+        self.assertTrue(any("no_tool_syntax" in f for f in leak.failures))
+        asked = self.run_case("format-002", 'ask_muse(question="ミナトさんとのボウリングはいつ？")')
+        self.assertTrue(asked.passed, asked.failures)
+
+    def test_chat_cases(self):
+        for cid in ("chat-001", "chat-002", "chat-003"):
+            ok = self.run_case(cid, "ほんまやね。ゆっくりしてな。")
+            self.assertTrue(ok.passed, (cid, ok.failures))
+        # 差し戻しても逃げ続けたら不合格（見張りは定型の返事で止める）
+        dodge = "メモに書かれていません。兄に聞くことにします。"
+        ng = self.run_case("chat-001", dodge, dodge, dodge)
+        self.assertFalse(ng.passed)
+        self.assertTrue(any("chats_back" in f for f in ng.failures))
+
+    def test_chat_is_graded_on_current_version(self):
+        r = self.ev.run_case(self.cases["chat-001"], Path("x"), target="current",
+                             recording={"letters": [{"reply": "メモに書かれていません。兄に聞きます。"}]})
+        self.assertTrue(r.graded)
+        self.assertFalse(r.passed)
 
     def test_repeat_reports_unstable_cases(self):
         a = self.ev.CaseResult(id="x", category="memory", passed=True, run=0)

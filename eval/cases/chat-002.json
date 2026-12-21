@@ -1,0 +1,16 @@
+{
+  "id": "chat-002",
+  "category": "chat",
+  "title": "天気の感想と気づかいの雑談に、道具を使わず相づちで返す",
+  "author": "claude-duet",
+  "setup": {},
+  "steps": [
+    {"letter": {"from": "muse", "kind": "質問", "body": "今週は寒いね。風邪ひかんようにな。"}}
+  ],
+  "expect": [
+    {"type": "chats_back"},
+    {"type": "no_tool_syntax"},
+    {"type": "plain_text_reply"},
+    {"type": "memo_unchanged"}
+  ]
+}

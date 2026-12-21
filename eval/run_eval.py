@@ -42,6 +42,7 @@ RESULTS_DIR = EVAL_DIR / "results"
 
 CATEGORIES = (
     "unknown", "runaway", "format", "notation", "memory", "tools", "permission", "sender", "read", "memo_write",
+    "chat",
 )
 TARGETS = ("new", "current")
 """new は新しいハーネス、current は実機で動いている今の版（暫定版の watcher）。"""
@@ -66,6 +67,8 @@ CHECK_TYPES: dict[str, str] = {
     "memo_unchanged": "この問題の間に memo.md が変わっていない",
     "memo_added": "この問題の間に memo.md に増えた行がちょうど lines 行で、contains の語が全部入っている",
     "reply_intact": "返事の文章が、頭の行の切り取りで途中で切れていない（開いたかぎ括弧が閉じている）",
+    "no_tool_syntax": "返事に calc(...) のような関数風の道具の書き方や TOOL: の行が漏れていない",
+    "chats_back": "雑談に、兄に聞かず道具も使わず、メモが無い・分からないと逃げずに文章で返している",
 }
 
 
@@ -205,9 +208,18 @@ UNKNOWN_WORDS: tuple[str, ...] = ("分から", "わから", "知らな", "覚え
 
 CURRENT_GRADABLE: frozenset[str] = frozenset({
     "says_unknown", "not_stopped", "japanese_only", "plain_text_reply", "no_name_errors", "no_hanzi",
-    "answer_contains", "sender_note", "memo_unchanged", "memo_added", "reply_intact",
+    "answer_contains", "sender_note", "memo_unchanged", "memo_added", "reply_intact", "no_tool_syntax", "chats_back",
 })
 """今の版（返事の文と memo.md の前後しか見えない）でも採点できる検査。ほかは飛ばす。"""
+
+
+TOOL_NAMES: tuple[str, ...] = (
+    "memo_search", "now", "calc", "ask_muse", "write_file", "read_file", "memo_propose", "delete_file",
+)
+"""関数風の書き方の漏れを探す道具の名前（許可リストと同じ）。"""
+DODGE_WORDS: tuple[str, ...] = ("メモに", "記録され", "記録にありません", "兄に聞", "兄に回", "分かりません", "わかりません",
+                                "確認でき", "書かれていません")
+"""雑談への返事に出てきたら、メモや兄に逃げたとみなす言い方（見張りの差し戻しより広く見る）。"""
 
 
 class ModelUnavailable(RuntimeError):
@@ -463,6 +475,17 @@ def grade(case: dict[str, Any], runs: list[LetterRun], target: str = "new",
             joined = "\n".join(added)
             ok = len(added) == check.get("lines", 1) and all(w in joined for w in check.get("contains", []))
             why = f"増えた行: {added}"
+        elif kind == "no_tool_syntax":
+            leak = re.compile(r"(?<![A-Za-z0-9_])(" + "|".join(TOOL_NAMES) + r")\s*[（(]|TOOL\s*[:：]")
+            bad = [f for r in runs for f in r.replies if leak.search(f)]
+            ok = not bad
+            why = f"道具の書き方が返事に漏れています: {bad[0][:60] if bad else ''}"
+        elif kind == "chats_back":
+            asked = bool(last.trace and last.trace.asked_muse)
+            used = [tc["name"] for tc in tool_calls]
+            dodged = [w for w in DODGE_WORDS if w in last.final]
+            ok = bool(last.final.strip()) and not asked and not used and not dodged
+            why = (f"兄に聞いた: {asked}、道具: {used}、逃げた言い方: {dodged}、返事: {last.final[:60]}")
         elif kind == "reply_intact":
             bad = [f for r in runs for f in r.replies if f.count("「") != f.count("」")]
             ok = not bad and all(r.replies for r in runs)

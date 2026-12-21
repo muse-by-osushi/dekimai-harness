@@ -7,7 +7,7 @@ model = "qwen3.5:4b"
 context_limit = 4096          # 8GB の Mac の Ollama の既定（4k）に合わせる。OLLAMA_CONTEXT_LENGTH=8192 にしたら 8192 にする
 reasoning_effort = "none"      # thinking は使わない（暫定版のまま）
 tool_calls = "in_reply_json"   # 道具の呼び出しも返事の TOOL 行で受ける
-repairs = ["fenced_directives", "fullwidth_quotes", "strip_prose", "trailing_comma", "json_repair", "name_dictionary", "hanzi_check"]
+repairs = ["fenced_directives", "call_directives", "fullwidth_quotes", "strip_prose", "trailing_comma", "json_repair", "name_dictionary", "hanzi_check"]
 max_tools_shown = 5
 keep_alive = "2h"              # 目安。互換 API では送れないので Ollama の OLLAMA_KEEP_ALIVE に入れる（docs/ollama-mac.md）
 # 文脈組み立ては context_limit の 7 割（かつ出力の上限を引いた分）に収める（dekimai/context.py）

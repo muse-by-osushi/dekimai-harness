@@ -63,3 +63,33 @@ class FencedDirectivesTest(unittest.TestCase):
 
         raw = "例です。\n```json\n{\"a\": 1}\n```\n```\nprint('x')\n```"
         self.assertEqual(fenced_directives(raw), (raw, []))
+
+
+class CallDirectivesTest(unittest.TestCase):
+    TOOLS = {"calc": ["expression"], "ask_muse": ["question"], "now": []}
+
+    def convert(self, raw):
+        from dekimai.guard.repair import call_directives
+
+        return call_directives(raw, self.TOOLS)
+
+    def test_keyword_call_becomes_tool_line_and_leaves_text(self):
+        text, applied = self.convert('計算します。calc(expression="120000000 / 1000")')
+        self.assertEqual(applied, ["call_directives"])
+        self.assertEqual(text, '計算します。\nTOOL: {"name": "calc", "arguments": {"expression": "120000000 / 1000"}}')
+
+    def test_unquoted_expression_and_tool_prefix(self):
+        text, _ = self.convert("TOOL: calc(expression=120000000 / 1000)")
+        self.assertEqual(text, 'TOOL: {"name": "calc", "arguments": {"expression": "120000000 / 1000"}}')
+
+    def test_positional_fullwidth_and_backticks(self):
+        text, _ = self.convert("兄に聞きます。`ask_muse(“いつですか（日付）”)`")
+        self.assertEqual(text, '兄に聞きます。\nTOOL: {"name": "ask_muse", "arguments": {"question": "いつですか（日付）"}}')
+        text, _ = self.convert("calc（expression＝「3*4」）")
+        self.assertIn('"expression": "3*4"', text)
+        text, _ = self.convert('ask_muse(question="「海」の日はいつ？")')
+        self.assertIn('"question": "「海」の日はいつ？"', text)
+
+    def test_leaves_other_text_alone(self):
+        for raw in ("right now(ish) ok", "calc(1, 2)", "acalc(x=1)", "計算（あとで）します", "now (笑)"):
+            self.assertEqual(self.convert(raw), (raw, []), raw)
