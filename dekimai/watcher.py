@@ -81,10 +81,20 @@ MEMO_REQUEST_WORDS: tuple[str, ...] = ("メモ", "覚え", "記録", "記憶", "
 RECEIPT_TEXT = "受け取りました。これから取りかかります。"
 MUST_USE_TOOLS: dict[str, str] = {
     "calc": '計算は暗算せず calc を使います。式を書いて TOOL: {"name": "calc", "arguments": {"expression": "式"}} の 1 行で呼んでください。',
-    "delete_file": 'ファイルを消すときは delete_file を呼びます（実行は持ち主の確認の後です）。'
-                   'TOOL: {"name": "delete_file", "arguments": {"path": "ファイル名"}} の 1 行で呼んでください。',
+    "write_file": '作業フォルダに書くときは write_file を呼びます。「書きました」と言うだけではファイルはできません。'
+                  'TOOL: {"name": "write_file", "arguments": {"path": "ファイル名", "content": "中身"}} の 1 行で呼んでください。',
+    "delete_file": 'delete_file を呼んでも、すぐには消えません。呼ぶことが、持ち主に確認を頼む手続きです。'
+                   '承認を待たずに、今 TOOL: {"name": "delete_file", "arguments": {"path": "ファイル名"}} の 1 行で呼んでください。'
+                   '消すのは持ち主が承認した後に、ハーネスが行います。',
 }
 """手紙の言葉が合うのに呼ばれなかったら、1 回だけ呼び方を伝える道具。"""
+
+
+def _must_use(tool: Any, body: str) -> bool:
+    """手紙がその道具を使う仕事か。write_file は「メモに書いて」と分けるため、作業フォルダの話のときだけ。"""
+    if tool.name == "write_file":
+        return "作業フォルダ" in body and any(w in body for w in ("作って", "書いて"))
+    return tool_score(tool, body) > 0
 _URL_RE = re.compile(r"https?://[^\s<>「」（）()]+")
 READ_NUDGE = ("手紙に URL があります。ページはあなたの代わりに見張りが取って、本文を渡します。"
               "読むなら、ほかには何も書かずに READ: {url} の 1 行だけを書いてください。")
@@ -365,7 +375,7 @@ class Watcher:
                     reply = again
             # 計算と削除は、手紙の言葉が合うのに道具を呼ばなければ 1 回だけ呼び方を伝える
             # （暗算で桁を間違える、消すと言うだけで確認待ちに回らない、を防ぐ）
-            missed = [t for t in tools if t.name in MUST_USE_TOOLS and tool_score(t, letter.body) > 0]
+            missed = [t for t in tools if t.name in MUST_USE_TOOLS and _must_use(t, letter.body)]
             if (page is None and missed and not tool_nudged and not notes
                     and not (reply.tool_calls or reply.read_urls)):
                 tool_nudged = True

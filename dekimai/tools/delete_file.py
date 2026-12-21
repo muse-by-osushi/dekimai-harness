@@ -30,5 +30,5 @@ TOOL = Tool(
     },
     permission=Permission.CONFIRM,
     run=_run,
-    hints=("消して", "消す", "削除", "捨てて"),
+    hints=("消し", "消す", "削除", "捨て"),
 )

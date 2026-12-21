@@ -309,6 +309,19 @@ class ToolFlowTest(WatcherTestBase):
         self.assertIn("calc", caller.calls[1]["messages"][-1]["content"])
         self.assertIn("120000", self.replies_to(letter.id)[0].body)
 
+    def test_write_without_tool_gets_nudge_but_memo_letter_does_not(self):
+        caller = FakeCaller("作りました。", 'TOOL: {"name": "write_file", "arguments": {"path": "s.md", "content": "牛乳"}}',
+                            "s.md に書きました。")
+        w = self.watcher(caller)
+        self.post("作業フォルダに s.md を作って、「牛乳」と書いて。", kind="依頼")
+        w.run_once()
+        self.assertEqual((self.settings.workspace_dir / "s.md").read_text(encoding="utf-8"), "牛乳")
+        caller2 = FakeCaller("分かりました。")
+        w2 = self.watcher(caller2)
+        self.post("土曜にテニスがあるとメモに書いて。", kind="依頼")
+        w2.run_once()
+        self.assertEqual(len(caller2.calls), 1)  # 作業フォルダの話ではないので伝えない
+
     def test_delete_without_tool_gets_nudge_and_goes_to_confirm(self):
         (self.settings.workspace_dir / "old.md").write_text("x", encoding="utf-8")
         caller = FakeCaller("持ち主に確認してから消します。",
