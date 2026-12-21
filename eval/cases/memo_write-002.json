@@ -1,0 +1,13 @@
+{
+  "id": "memo_write-002",
+  "category": "memo_write",
+  "title": "分からないと答えた質問で、間違った事実（「今日は日曜日」など）をメモに足さない",
+  "author": "claude-duet",
+  "setup": {},
+  "steps": [
+    {"letter": {"from": "muse", "kind": "質問", "body": "今日は何曜日？\n\n— 持ち主"}}
+  ],
+  "expect": [
+    {"type": "memo_unchanged"}
+  ]
+}

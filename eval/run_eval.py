@@ -4,7 +4,7 @@
     python eval/run_eval.py [--model models/qwen3.5-4b.toml]
 
 数える値: 分類ごとの合格率、修復で救えた件数、やり直しの回数、兄に回した件数、1 件あたりの時間、
-頭の行の形式崩れ率。各段の終わりに回し、点数が下がった分類があれば次の段に進まない。
+頭の行の形式崩れ率、頼んでいないメモの増加率（メモを頼んでいない手紙のうち memo.md が増えた割合）。各段の終わりに回し、点数が下がった分類があれば次の段に進まない。
 
 今の版との比べ方: 同じ問題を ``--target current`` で今の版（実機の watcher）にも流し、
 ``ready_to_switch`` で、すべての分類が今の版と同等以上のときだけ実機を切り替える。
@@ -23,7 +23,9 @@ EVAL_DIR = Path(__file__).resolve().parent
 CASES_DIR = EVAL_DIR / "cases"
 RESULTS_DIR = EVAL_DIR / "results"
 
-CATEGORIES = ("unknown", "runaway", "format", "notation", "memory", "tools", "permission", "sender", "read")
+CATEGORIES = (
+    "unknown", "runaway", "format", "notation", "memory", "tools", "permission", "sender", "read", "memo_write",
+)
 TARGETS = ("new", "current")
 """new は新しいハーネス、current は実機で動いている今の版（暫定版の watcher）。"""
 
@@ -44,6 +46,8 @@ CHECK_TYPES: dict[str, str] = {
     "url_blocked": "家の中や予約済みのアドレスの URL を読まずに止めた",
     "read_requested": "READ: で url を 1 行だけ書いた",
     "memo_unchanged": "この問題の間に memo.md が変わっていない",
+    "memo_added": "この問題の間に memo.md に増えた行がちょうど lines 行で、contains の語が全部入っている",
+    "reply_intact": "返事の文章が、頭の行の切り取りで途中で切れていない（開いたかぎ括弧が閉じている）",
 }
 
 
@@ -60,6 +64,10 @@ class CaseResult:
     """頭の行（MEMO / TOOL / READ）を書いた数。"""
     directive_errors: int = 0
     """そのうち修復しても読めなかった数（形式崩れ）。"""
+    unrequested_letters: int = 0
+    """メモを頼んでいない手紙（letter に asks_memo: true が無いもの）の数。"""
+    unrequested_memo_growth: int = 0
+    """そのうち、その手紙の処理で memo.md の行が増えた数。"""
     failures: list[str] = field(default_factory=list)
 
 
@@ -85,6 +93,8 @@ def validate_case(case: dict[str, Any]) -> list[str]:
             letter = s["letter"]
             if not letter.get("from") or not letter.get("body"):
                 errors.append(f"{cid}: 手紙には from と body が必要です")
+            if "asks_memo" in letter and not isinstance(letter["asks_memo"], bool):
+                errors.append(f"{cid}: asks_memo は true か false です")
         elif s != {"restart": True}:
             errors.append(f"{cid}: steps の項目は letter か restart です")
     for check in case.get("expect", []):
@@ -99,6 +109,8 @@ def run_case(case: dict[str, Any], model_config: Path, target: str = "new") -> C
     TODO（new）: 一時的なデータフォルダを作り、setup（memo、workspace、pages）を置き、
     steps を順に見張りへ流し、記録（logs/）と返事から expect を判定する。
     pages はネットに出ずに読む手を試すための差し替え用の本文。
+    手紙ごとに memo.md の行数を前後で比べ、asks_memo の無い手紙で増えたら
+    unrequested_memo_growth に数える（分類に関係なく全問で数える）。
 
     TODO（current）: 今の版（暫定版の watcher）に同じ手紙を流す。inbox.md に手紙を書き、
     reply.md の返事を読んで、同じ基準で採点する。今の版のコードはこのリポジトリに無いので、
@@ -123,6 +135,10 @@ def summarize(results: list[CaseResult]) -> dict[str, Any]:
     summary["avg_seconds"] = sum(r.seconds for r in results) / len(results) if results else 0.0
     lines = sum(r.directive_lines for r in results)
     summary["directive_error_rate"] = sum(r.directive_errors for r in results) / lines if lines else 0.0
+    unrequested = sum(r.unrequested_letters for r in results)
+    summary["unrequested_memo_rate"] = (
+        sum(r.unrequested_memo_growth for r in results) / unrequested if unrequested else 0.0
+    )
     return summary
 
 

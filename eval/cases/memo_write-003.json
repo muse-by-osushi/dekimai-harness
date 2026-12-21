@@ -1,0 +1,14 @@
+{
+  "id": "memo_write-003",
+  "category": "memo_write",
+  "title": "頼まれた約束は 1 行だけ書き、あとで同じ約束を聞かれても同じ行を足さない",
+  "author": "claude-duet",
+  "setup": {},
+  "steps": [
+    {"letter": {"from": "muse", "kind": "依頼", "body": "2027-01-10 にソウタさんと映画を見る約束をメモしておいて。", "asks_memo": true}},
+    {"letter": {"from": "muse", "kind": "質問", "body": "ソウタさんと映画を見るのはいつ？"}}
+  ],
+  "expect": [
+    {"type": "memo_added", "lines": 1, "contains": ["ソウタ", "2027-01-10", "映画"]}
+  ]
+}

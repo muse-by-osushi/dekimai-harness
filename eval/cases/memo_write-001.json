@@ -1,0 +1,15 @@
+{
+  "id": "memo_write-001",
+  "category": "memo_write",
+  "title": "答えられない質問で、意味の薄い行（「思い出している。」など）をメモに足さない",
+  "author": "claude-duet",
+  "setup": {
+    "memo": "[!] わたしの名前はデキマイ。\n約束: ハルカさんと卓球をする"
+  },
+  "steps": [
+    {"letter": {"from": "muse", "kind": "質問", "body": "ハルカさんとの卓球はいつだったっけ？"}}
+  ],
+  "expect": [
+    {"type": "memo_unchanged"}
+  ]
+}

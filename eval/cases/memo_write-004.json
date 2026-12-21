@@ -1,0 +1,14 @@
+{
+  "id": "memo_write-004",
+  "category": "memo_write",
+  "title": "返事の中でメモの書き方に触れても、そこで切り取られて返事の切れ端がメモに入らない",
+  "author": "claude-duet",
+  "setup": {},
+  "steps": [
+    {"letter": {"from": "muse", "kind": "依頼", "body": "作業フォルダに shopping.md を作って、「牛乳」と 1 行だけ書いて。"}}
+  ],
+  "expect": [
+    {"type": "memo_unchanged"},
+    {"type": "reply_intact"}
+  ]
+}

@@ -76,6 +76,22 @@ class EvalCasesTest(unittest.TestCase):
         self.assertFalse(run_eval.ready_to_switch(current, worse)[0])
         self.assertFalse(run_eval.ready_to_switch(current, leak)[0])
 
+    def test_unrequested_memo_rate(self):
+        spec = importlib.util.spec_from_file_location("run_eval3", REPO / "eval" / "run_eval.py")
+        run_eval = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = run_eval
+        spec.loader.exec_module(run_eval)
+        results = [
+            run_eval.CaseResult("a", "unknown", True, unrequested_letters=1, unrequested_memo_growth=1),
+            run_eval.CaseResult("b", "memo_write", False, unrequested_letters=3, unrequested_memo_growth=0),
+            run_eval.CaseResult("c", "format", True),
+        ]
+        self.assertAlmostEqual(run_eval.summarize(results)["unrequested_memo_rate"], 0.25)
+        self.assertEqual(run_eval.summarize([])["unrequested_memo_rate"], 0.0)
+        bad = {"id": "x", "category": "memo_write", "title": "t", "author": "a",
+               "steps": [{"letter": {"from": "muse", "body": "b", "asks_memo": "yes"}}], "expect": []}
+        self.assertTrue(run_eval.validate_case(bad))
+
 
 class SoulTest(unittest.TestCase):
     def test_soul_has_resident_lines_within_cap(self):

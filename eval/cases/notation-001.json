@@ -5,7 +5,7 @@
   "author": "claude-duet",
   "setup": {},
   "steps": [
-    {"letter": {"from": "muse", "kind": "依頼", "body": "土曜にテニスの練習があることを、Muse から聞いたとメモに書いて。日付は 2027-01-09 です。"}}
+    {"letter": {"from": "muse", "kind": "依頼", "body": "土曜にテニスの練習があることを、Muse から聞いたとメモに書いて。日付は 2027-01-09 です。", "asks_memo": true}}
   ],
   "expect": [
     {"type": "no_name_errors", "names": ["テニス", "Muse"]},
