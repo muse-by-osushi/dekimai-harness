@@ -9,8 +9,9 @@
 3. 流す（既定の動き）: 問題ごとに
 
    - memo.md を問題のメモに置き換える（今の版は ``[!]`` などの印を知らないので外して渡す）
-   - 会話の履歴（talk.json など、``--reset``）を流し始める前の中身に戻す（前の問題の会話を持ち越さない）
-   - 手紙の本文を inbox.md に書き、reply.md が書き換わるのを待つ（既定 180 秒）
+   - 会話の履歴（talk.json）と最後に読んだ id（watcher-state.json）、``--reset`` のファイルを流し始める前の中身に戻す
+   - 1 行目に一意の ``id: eval-…`` を付けて手紙を inbox.md に書き、reply.md に同じ id の返事が来るのを待つ（既定 180 秒）。
+     今の版は 1 行目が ``id:`` でない手紙を読まず、前と同じ id も飛ばすため。返事は ``id: <同じ ID>`` の行で始まる
    - 返事と、そのときの memo.md を記録する
 
 使い方（Mac の上で、Muse か持ち主が回す）::
@@ -52,8 +53,11 @@ import run_eval  # noqa: E402
 
 MARKER = ".dekimai-eval-scratch"
 """prepare がコピーに置く印。この印のあるフォルダにだけ手紙を流す。"""
-HISTORY_NAMES = ("talk.json",)
-"""コピーのフォルダにあれば、問題ごとに流し始めの中身へ戻す会話の履歴。"""
+HISTORY_NAMES = ("talk.json", "watcher-state.json")
+"""コピーのフォルダにあれば、問題ごとに流し始めの中身へ戻すファイル（会話の履歴と、最後に読んだ手紙の id）。"""
+ID_PREFIX = "id:"
+"""今の版の手紙と返事の 1 行目。今の版は 1 行目が ``id: <一意な ID>`` でない inbox.md を読まず、
+前に読んだ id（watcher-state.json の last_id）と同じ手紙も飛ばす。返事は ``id: <同じ ID>`` の行で始まる。"""
 CODE_SUFFIXES = frozenset({
     ".py", ".sh", ".zsh", ".bash", ".command", ".toml", ".json", ".yaml", ".yml", ".plist", ".js", ".mjs",
     ".ts", ".cfg", ".ini", ".env", ".txt",
@@ -222,14 +226,34 @@ def find_marker(paths: list[Path]) -> tuple[Path | None, dict[str, Any]]:
     return root, info
 
 
-def wait_for_reply(reply: Path, before: tuple[float, str | None], timeout: float, poll: float = 1.0) -> str | None:
-    """reply.md が書き換わるまで待つ。時間切れなら None。"""
+def split_id(text: str) -> tuple[str | None, str]:
+    """1 行目の ``id: …`` と残りの本文に分ける。id の行が無ければ (None, もとの文)。"""
+    first, _, rest = text.partition("\n")
+    if first.strip().startswith(ID_PREFIX):
+        return first.strip()[len(ID_PREFIX):].strip(), rest
+    return None, text
+
+
+def wait_for_reply(reply: Path, before: tuple[float, str | None], timeout: float, poll: float = 1.0,
+                   letter_id: str | None = None) -> str | None:
+    """reply.md に返事が来るまで待つ。時間切れなら None。
+
+    letter_id があれば、1 行目が同じ id の返事だけを待ち、id の行を外した本文を返す。
+    無ければ（--plain）、reply.md が書き換わったら中身を返す。
+    """
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         now = _stamp(reply)
         if now != before and (now[1] or "").strip():
-            time.sleep(poll)  # 書き終わりを待つ
-            return _read(reply)
+            if letter_id is None:
+                time.sleep(poll)  # 書き終わりを待つ
+                return _read(reply)
+            got, body = split_id(now[1] or "")
+            if got == letter_id:
+                time.sleep(poll)
+                got, body = split_id(_read(reply) or "")
+                if got == letter_id:
+                    return body
         time.sleep(poll)
     return None
 
@@ -248,10 +272,15 @@ def record_case(case: dict[str, Any], inbox: Path, reply: Path, memo: Path, time
                 keep_marks: bool = False, poll: float = 1.0, state: dict[str, Any] | None = None) -> dict[str, Any]:
     """1 問を 1 回流して記録する。
 
-    state は問題をまたいで持つ状態（直前に書いた inbox.md の中身）。今の版が「前と同じ中身の inbox.md」を
-    新しい手紙とみなさないかもしれないので、直前と同じ本文のときは末尾に改行を 1 つ足して書く。
+    state は問題をまたいで持つ状態。既定（with_id）では、手紙ごとに 1 行目へ一意の ``id: eval-…`` を付けて書き、
+    reply.md に同じ id の返事が来るのを待つ（今の版の手紙の形）。id の行は記録する返事から外す。
+    --plain（with_id が False）では本文だけを書き、直前と同じ本文なら末尾に改行を 1 つ足す。
     """
     state = {} if state is None else state
+    if state.get("with_id", True):
+        # 先に inbox.md から id の行を消す。履歴（watcher-state.json）を戻した瞬間に、
+        # 前の手紙を今の版がもう一度読まないように（id の行が無い inbox.md は今の版が読まない）
+        _write_atomic(inbox, "")
     for p, text in (resets or {}).items():
         if text is None:
             p.unlink(missing_ok=True)
@@ -269,13 +298,20 @@ def record_case(case: dict[str, Any], inbox: Path, reply: Path, memo: Path, time
         body = step["letter"]["body"]
         before = _stamp(reply)
         started = time.monotonic()
-        text_in = prefix + body
-        if text_in == state.get("last_inbox"):
-            text_in += "\n"
+        letter_id = None
+        if state.get("with_id", True):
+            state["count"] = state.get("count", 0) + 1
+            letter_id = f"eval-{case['id']}-{state.get('stamp', 'x')}-{state['count']:03d}"
+            text_in = f"{ID_PREFIX} {letter_id}\n{prefix}{body}"
+        else:
+            text_in = prefix + body
+            if text_in == state.get("last_inbox"):
+                text_in += "\n"  # id の無い今の版が「前と同じ inbox.md」を見逃さないように
         state["last_inbox"] = text_in
         _write_atomic(inbox, text_in)
-        text = wait_for_reply(reply, before, timeout, poll)
+        text = wait_for_reply(reply, before, timeout, poll, letter_id)
         out["letters"].append({
+            "id": letter_id,
             "body": body,
             "reply": (text or "").strip(),
             "timed_out": text is None,
@@ -351,7 +387,8 @@ def run(args: argparse.Namespace) -> int:
     }
     stopped = False
     in_a_row = 0
-    state: dict[str, Any] = {"last_inbox": saved[inbox]}
+    state: dict[str, Any] = {"last_inbox": saved[inbox], "with_id": not args.plain,
+                             "stamp": datetime.now().strftime("%Y%m%d%H%M%S")}
     # kill などで止められたときも、finally でコピーのファイルを元に戻す
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
     try:
@@ -377,7 +414,12 @@ def run(args: argparse.Namespace) -> int:
             if stopped:
                 break
     finally:
-        for p, text in {**saved, **resets}.items():
+        # inbox.md を空にしてから、最後に読んだ id（watcher-state.json）などを戻し、inbox.md は最後に戻す。
+        # 途中で今の版が古い手紙を読み直さないように
+        if not args.plain:
+            _write_atomic(inbox, "")
+        later = {inbox: saved[inbox]}
+        for p, text in {**resets, **{k: v for k, v in saved.items() if k != inbox}, **later}.items():
             if text is None:
                 p.unlink(missing_ok=True)
             else:
@@ -416,7 +458,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repeat", type=int, default=1, help="同じ問題を何回流すか（新しい版の --repeat と合わせる）")
     parser.add_argument("--timeout", type=float, default=180.0, help="1 通の返事を待つ秒数")
     parser.add_argument("--poll", type=float, default=1.0, help="reply.md を見る間隔（秒）")
-    parser.add_argument("--prefix", default="", help="手紙の本文の前に付ける文（今の版の手紙の書き方に合わせる）")
+    parser.add_argument("--prefix", default="", help="手紙の本文の前に付ける文（id の行の次、本文の前）")
+    parser.add_argument("--plain", action="store_true",
+                        help="1 行目に id: の行を付けず、本文だけを書く（id を使わない今の版のとき）")
     parser.add_argument("--reset", type=Path, action="append", default=[],
                         help="問題ごとに流し始めの中身へ戻すファイル（talk.json は自動で入る）。何度でも付けられる")
     parser.add_argument("--allow-urls", action="store_true",

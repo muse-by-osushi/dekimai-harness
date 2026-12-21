@@ -746,9 +746,32 @@ class CurrentBridgeTest(unittest.TestCase):
         (live / "memo.md").write_text("持ち主の本物のメモ\n", encoding="utf-8")
         (live / "talk.json").write_text("[]", encoding="utf-8")
         (live / "watcher.py").write_text("print('今の版')\n", encoding="utf-8")
+        (live / "watcher-state.json").write_text('{"last_id": "old-1"}', encoding="utf-8")
+        (live / "inbox.md").write_text("id: old-1\n持ち主の本物の手紙\n", encoding="utf-8")
         return live
 
     def fake_current(self, folder, stop, seen_memos):
+        """今の版の再現: 1 行目が id: でない手紙は読まず、last_id と同じ id も飛ばし、返事は id の行で始める。"""
+        import time
+
+        inbox, reply, memo, talk, state = (folder / n for n in (
+            "inbox.md", "reply.md", "memo.md", "talk.json", "watcher-state.json"))
+        while not stop.is_set():
+            text = inbox.read_text(encoding="utf-8") if inbox.exists() else ""
+            lines = text.splitlines()
+            if lines and lines[0].startswith("id:"):
+                letter_id = lines[0][3:].strip()
+                last = json.loads(state.read_text(encoding="utf-8")).get("last_id") if state.exists() else None
+                if letter_id != last:
+                    seen_memos.append((memo.read_text(encoding="utf-8"), talk.read_text(encoding="utf-8"), text))
+                    with memo.open("a", encoding="utf-8") as f:
+                        f.write("思い出している。\n")  # 今の版の頼んでいないメモの再現
+                    talk.write_text(json.dumps([letter_id]), encoding="utf-8")  # 会話の履歴が増える
+                    reply.write_text(f"id: {letter_id}\n分からないです（{len(text)}）\n", encoding="utf-8")
+                    state.write_text(json.dumps({"last_id": letter_id}), encoding="utf-8")
+            time.sleep(0.02)
+
+    def fake_plain(self, folder, stop, seen_memos):
         import time
 
         inbox, reply, memo, talk = (folder / n for n in ("inbox.md", "reply.md", "memo.md", "talk.json"))
@@ -789,17 +812,22 @@ class CurrentBridgeTest(unittest.TestCase):
             self.assertEqual(rec["repeat"], 2)
             runs = rec["cases"]["unknown-001"]["runs"]
             self.assertEqual(len(runs), 2)
-            self.assertTrue(runs[0]["letters"][0]["reply"].startswith("分からないです"))
+            self.assertTrue(runs[0]["letters"][0]["reply"].startswith("分からないです"))  # id の行は外す
+            self.assertTrue(runs[0]["letters"][0]["id"].startswith("eval-unknown-001-"))
             self.assertIn("思い出している", runs[0]["letters"][0]["memo_after"])
+            self.assertEqual(len(seen), 4)  # 2 問 × 2 回。前の手紙を読み直していない
             # 印を外したメモを渡し、会話の履歴は問題ごとに流し始めの中身へ戻す
-            self.assertTrue(all(not m.startswith("[!]") for m, _ in seen))
-            self.assertTrue(all(talk == "[]" for _, talk in seen))
+            self.assertTrue(all(not m.startswith("[!]") for m, _, _ in seen))
+            self.assertTrue(all(talk == "[]" for _, talk, _ in seen))
+            self.assertEqual(len({t.splitlines()[0] for _, _, t in seen}), 4)  # 手紙ごとに一意の id
             # 実機のフォルダは触らず、コピーのファイルも元に戻す
             self.assertEqual((live / "memo.md").read_text(encoding="utf-8"), "持ち主の本物のメモ\n")
-            self.assertFalse((live / "inbox.md").exists())
+            self.assertEqual((live / "inbox.md").read_text(encoding="utf-8"), "id: old-1\n持ち主の本物の手紙\n")
             self.assertEqual((scratch / "memo.md").read_text(encoding="utf-8"), "持ち主の本物のメモ\n")
             self.assertEqual((scratch / "talk.json").read_text(encoding="utf-8"), "[]")
-            self.assertFalse((scratch / "inbox.md").exists())
+            self.assertEqual((scratch / "inbox.md").read_text(encoding="utf-8"), "id: old-1\n持ち主の本物の手紙\n")
+            self.assertEqual(json.loads((scratch / "watcher-state.json").read_text(encoding="utf-8")),
+                             {"last_id": "old-1"})
 
             ev = load_run_eval()
             self.assertEqual(ev.main(["--target", "current", "--recording", str(out),
@@ -841,6 +869,19 @@ class CurrentBridgeTest(unittest.TestCase):
         self.assertIsNone(bridge.skip_reason(cases["chat-001"], False))
         self.assertEqual(bridge.strip_marks("[!] 名前\n[~] 一時\n普通\n"), "名前\n一時\n普通\n")
 
+    def test_waits_only_for_reply_with_same_id(self):
+        bridge = load_bridge("current_bridge7")
+        self.assertEqual(bridge.split_id("id: a-1\n返事\n"), ("a-1", "返事\n"))
+        self.assertEqual(bridge.split_id("返事だけ"), (None, "返事だけ"))
+        with tempfile.TemporaryDirectory() as d:
+            reply = Path(d) / "reply.md"
+            reply.write_text("id: old\n前の返事\n", encoding="utf-8")
+            before = bridge._stamp(reply)
+            reply.write_text("id: other\n別の手紙への返事\n", encoding="utf-8")
+            self.assertIsNone(bridge.wait_for_reply(reply, before, 0.2, 0.02, "want"))  # 違う id は待ち続ける
+            reply.write_text("id: want\nこれです\n", encoding="utf-8")
+            self.assertEqual(bridge.wait_for_reply(reply, before, 1, 0.02, "want").strip(), "これです")
+
     def test_same_body_twice_is_written_differently(self):
         # memory-001 の 2 通目と memory-002 の手紙は同じ本文。今の版が「前と同じ inbox.md」を見逃さないようにする
         import threading
@@ -852,11 +893,11 @@ class CurrentBridgeTest(unittest.TestCase):
             scratch, out = root / "scratch", root / "rec.json"
             bridge.prepare(live, scratch)
             stop, seen = threading.Event(), []
-            t = threading.Thread(target=self.fake_current, args=(scratch, stop, seen), daemon=True)
+            t = threading.Thread(target=self.fake_plain, args=(scratch, stop, seen), daemon=True)
             t.start()
             try:
                 code = bridge.main(["--dir", str(scratch), "--out", str(out), "--cases", "memory-001,memory-002",
-                                    "--timeout", "5", "--poll", "0.05"])
+                                    "--timeout", "5", "--poll", "0.05", "--plain"])
             finally:
                 stop.set()
                 t.join()
