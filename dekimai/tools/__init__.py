@@ -68,6 +68,8 @@ class Tool:
     """見せてよいモード。"""
     hints: tuple[str, ...] = ()
     """手紙にこの言葉があれば、この道具を優先して見せる。"""
+    extra_score: Callable[[str], int] | None = field(default=None, compare=False)
+    """hints の言葉だけでは決められない手がかり（言葉の組み合わせなど）を数える関数。"""
 
     def as_openai_tool(self) -> dict[str, Any]:
         """OpenAI 形式の tools の 1 項目にする（native_tools のモデル用）。"""
@@ -113,8 +115,12 @@ def get_tool(name: str) -> Tool | None:
 
 
 def tool_score(tool: Tool, task_hint: str) -> int:
-    """手紙（task_hint）に道具の hints がいくつ出てくるか。"""
-    return sum(1 for h in tool.hints if h and h in task_hint)
+    """手紙（task_hint）に道具の hints がいくつ出てくるか（英字は大文字小文字を区別しない）。"""
+    text = task_hint.lower()
+    score = sum(1 for h in tool.hints if h and h.lower() in text)
+    if tool.extra_score is not None:
+        score += tool.extra_score(task_hint)
+    return score
 
 
 def select_tools(mode: str, task_hint: str = "", limit: int = 5) -> list[Tool]:

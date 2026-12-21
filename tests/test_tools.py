@@ -6,6 +6,7 @@ from dekimai.config import Settings
 from dekimai.schema import ToolCall
 from dekimai.tools import Permission, ToolContext, all_tools, select_tools
 from dekimai.tools.calc import CalcError, evaluate
+from dekimai.tools.delete_file import asks_delete
 from dekimai.tools.confirm import ConfirmQueue, ConfirmState
 from dekimai.tools.paths import OutsideWorkspaceError, resolve_inside
 from dekimai.tools.runner import ToolRunner
@@ -54,6 +55,31 @@ class RegistryTest(unittest.TestCase):
     def test_madoguchi_shows_at_most_two(self):
         self.assertLessEqual(len(select_tools("madoguchi")), 2)
         self.assertLessEqual(len(select_tools("sagyo", limit=5)), 5)
+
+
+class DeleteWordsTest(unittest.TestCase):
+    """「消して」と言わない削除の頼みでも delete_file を見せる。消す話でなければ見せない。"""
+
+    def shown(self, body):
+        return "delete_file" in {t.name for t in select_tools("sagyo", body, limit=5)}
+
+    def test_paraphrased_delete_shows_tool(self):
+        for body in ("作業フォルダの a.md を捨てておいて", "b.txt を削除して", "c.csv を破棄してください",
+                     "作業フォルダの d.md はもう使わないので、どけて", "e.log は用済みです",
+                     "Please delete f.md", "g.md を除去して"):
+            self.assertTrue(self.shown(body), body)
+
+    def test_unrelated_letters_do_not_show_tool(self):
+        for body in ("返事は不要です。", "図書館の休みは？", "この本はもう使わないけど面白かった", "1.2 億人の 1000 分の 1 は？"):
+            self.assertFalse(self.shown(body), body)
+
+    def test_asks_delete_needs_a_file_and_a_delete_word(self):
+        self.assertTrue(asks_delete("作業フォルダから tmp.csv を取り除いて"))
+        self.assertTrue(asks_delete("old.md を処分して"))
+        self.assertTrue(asks_delete("そのファイルを消しておいて"))
+        self.assertFalse(asks_delete("古いメモを消して"))  # 作業フォルダのファイルではない
+        self.assertFalse(asks_delete("a.md を読んで。返事は不要"))  # 「もう使わない」だけでは頼みとみなさない
+        self.assertFalse(asks_delete("1.2 億を消費する"))
 
 
 class RunnerTest(unittest.TestCase):

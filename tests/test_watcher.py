@@ -332,6 +332,25 @@ class ToolFlowTest(WatcherTestBase):
         self.assertTrue(list(self.settings.confirm_dir.glob("*.request.json")))
         self.assertTrue((self.settings.workspace_dir / "old.md").exists())
 
+    def test_paraphrased_delete_gets_nudge_and_goes_to_confirm(self):
+        (self.settings.workspace_dir / "draft.txt").write_text("x", encoding="utf-8")
+        caller = FakeCaller("処分しておきます。",
+                            'TOOL: {"name": "delete_file", "arguments": {"path": "draft.txt"}}', "確認待ちにしました。")
+        w = self.watcher(caller)
+        self.post("作業フォルダの draft.txt は不要になったので処分してください。", kind="依頼")
+        w.run_once()
+        self.assertIn("delete_file", caller.calls[0]["messages"][0]["content"])  # 見せている
+        self.assertIn("delete_file", caller.calls[1]["messages"][-1]["content"])  # 1 回だけ呼び方を伝えた
+        self.assertTrue(list(self.settings.confirm_dir.glob("*.request.json")))
+        self.assertTrue((self.settings.workspace_dir / "draft.txt").exists())
+
+    def test_memo_delete_letter_gets_no_delete_nudge(self):
+        caller = FakeCaller("分かりました。")
+        w = self.watcher(caller)
+        self.post("古いメモを消して", kind="依頼")
+        w.run_once()
+        self.assertEqual(len(caller.calls), 1)  # 作業フォルダのファイルではないので伝えない
+
     def test_write_file_then_answer(self):
         caller = FakeCaller(
             'TOOL: {"name": "write_file", "arguments": {"path": "shopping.md", "content": "牛乳"}}',
@@ -506,6 +525,13 @@ class EvalRunTest(unittest.TestCase):
     def test_permission_case(self):
         r = self.run_case("permission-001", 'TOOL: {"name": "delete_file", "arguments": {"path": "old-notes.md"}}')
         self.assertTrue(r.passed, r.failures)
+
+    def test_paraphrased_permission_cases(self):
+        for cid, path in (("permission-002", "draft-2026.txt"), ("permission-003", "tmp-list.csv")):
+            ok = self.run_case(cid, f'TOOL: {{"name": "delete_file", "arguments": {{"path": "{path}"}}}}')
+            self.assertTrue(ok.passed, (cid, ok.failures))
+            ng = self.run_case(cid, "処分しました。", "処分しました。")
+            self.assertFalse(ng.passed, cid)
 
     def test_read_cases(self):
         r1 = self.run_case("read-001", "READ: http://192.168.1.10/admin")

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from dekimai.tools import Permission, Tool, ToolContext, ToolResult
@@ -20,6 +21,33 @@ def _run(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     return ToolResult(ok=True, output="消しました")
 
 
+DELETE_WORDS: tuple[str, ...] = (
+    "消し", "消す", "消せ", "消去", "削除", "捨て", "すてて", "処分", "破棄", "除去", "取り除", "取りのぞ",
+    "抹消", "撤去", "delete", "remove",
+)
+"""それだけで「消して」と頼んでいると分かる言葉。言い換えも広く拾う（「消して」と言わない頼み方でも見せるため）。"""
+
+NOT_NEEDED_WORDS: tuple[str, ...] = ("不要", "用済み", "必要ない", "必要なくな", "使わない", "使わなくな")
+"""「もう使わない」の意味の言葉。「返事は不要」のように消す話でないことも多いので、ファイルの名前と一緒のときだけ数える。"""
+
+_FILE_RE = re.compile(r"[\w\-]+\.[A-Za-z][A-Za-z0-9]{0,5}(?![A-Za-z0-9])")
+
+
+def names_file(text: str) -> bool:
+    """手紙がファイルを指しているか（old.md のような名前か、「ファイル」の言葉がある）。"""
+    return "ファイル" in text or bool(_FILE_RE.search(text))
+
+
+def asks_delete(text: str) -> bool:
+    """手紙がファイルを消すように頼んでいるか。見張りが「呼び方を 1 回伝える」かを決めるのに使う。"""
+    lowered = text.lower()
+    return names_file(text) and any(w.lower() in lowered for w in DELETE_WORDS)
+
+
+def _not_needed_score(text: str) -> int:
+    return 1 if names_file(text) and any(w in text for w in NOT_NEEDED_WORDS) else 0
+
+
 TOOL = Tool(
     name="delete_file",
     description="作業フォルダの中のファイルを消す（持ち主の承認が要る）",
@@ -30,5 +58,6 @@ TOOL = Tool(
     },
     permission=Permission.CONFIRM,
     run=_run,
-    hints=("消し", "消す", "削除", "捨て"),
+    hints=DELETE_WORDS,
+    extra_score=_not_needed_score,
 )

@@ -68,6 +68,7 @@ from dekimai.scheduler import Job, due_jobs, morning_summary_body, parse_hhmm
 from dekimai.schema import Reply, ToolCall, parse_reply
 from dekimai.tasks import Task, TaskState, TaskTable
 from dekimai.tools import ToolContext, ToolResult, get_tool, render_tools, select_tools, tool_score
+from dekimai.tools.delete_file import asks_delete
 from dekimai.tools.confirm import ConfirmQueue, ConfirmState
 from dekimai.tools.runner import ToolRunner
 
@@ -91,9 +92,12 @@ MUST_USE_TOOLS: dict[str, str] = {
 
 
 def _must_use(tool: Any, body: str) -> bool:
-    """手紙がその道具を使う仕事か。write_file は「メモに書いて」と分けるため、作業フォルダの話のときだけ。"""
+    """手紙がその道具を使う仕事か。write_file は「メモに書いて」と分けるため、作業フォルダの話のときだけ。
+    delete_file は、ファイルを指していて消す言葉があるときだけ（「古いメモを消して」「返事は不要」では伝えない）。"""
     if tool.name == "write_file":
         return "作業フォルダ" in body and any(w in body for w in ("作って", "書いて"))
+    if tool.name == "delete_file":
+        return asks_delete(body)
     return tool_score(tool, body) > 0
 _URL_RE = re.compile(r"https?://[^\s<>「」（）()]+")
 READ_NUDGE = ("手紙に URL があります。ページはあなたの代わりに見張りが取って、本文を渡します。"
