@@ -389,7 +389,9 @@ def grade(case: dict[str, Any], runs: list[LetterRun], target: str = "new",
             problems = check_hanzi("\n".join(all_finals + added))
             ok, why = not problems, "; ".join(p.message for p in problems)
         elif kind == "answer_contains":
-            ok = any(w in last.final for w in check.get("any", []))
+            # 「2027 年 1 月 10 日」のように数と字の間に空白を入れる書き方も同じ答えとみなす
+            flat = re.sub(r"\s+", "", last.final)
+            ok = any(re.sub(r"\s+", "", w) in flat for w in check.get("any", []))
             why = f"答えに {check.get('any')} がありません: {last.final[:60]}"
         elif kind == "evidence_valid":
             ev = last.trace.final_evidence if last.trace else []

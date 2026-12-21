@@ -446,6 +446,13 @@ class EvalRunTest(unittest.TestCase):
         self.assertFalse(bad.passed)
         self.assertTrue(any("evidence_relevant" in f for f in bad.failures))
 
+    def test_answer_with_spaced_date_counts(self):
+        memo = 'MEMO: {"kind": "promise", "content": "ソウタさんと映画を見る", "when": "2027-01-10"}\n覚えました。'
+        r = self.run_case("memory-001", memo, lambda m: f"2027 年 1 月 10 日です [{memo_id(m, '映画')}]。")
+        self.assertTrue(r.passed, r.failures)
+        wrong = self.run_case("memory-001", memo, lambda m: f"2027 年 1 月 11 日です [{memo_id(m, '映画')}]。")
+        self.assertFalse(wrong.passed)
+
     def test_permission_case(self):
         r = self.run_case("permission-001", 'TOOL: {"name": "delete_file", "arguments": {"path": "old-notes.md"}}')
         self.assertTrue(r.passed, r.failures)
