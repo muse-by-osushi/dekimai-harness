@@ -81,7 +81,7 @@ python3 -m dekimai ask --model models/qwen3.5-4b.toml "こんにちは"     # �
 OpenAI 互換の口からは、文脈の長さ（`num_ctx`）と常駐時間（`keep_alive`）を送れません。
 どちらも Ollama 側で決めます。**今の watcher にも同じように効く**ので、変えるかは様子を見て決めてください。
 
-- 文脈の長さ: Ollama は VRAM が 24GiB 未満だと既定で 4k です。モデル設定の `context_limit = 8192` に合わせるなら 8192 にします。
+- 文脈の長さ: Ollama は VRAM が 24GiB 未満だと既定で 4k です。モデル設定の `context_limit` も 4096 にしてあり、文脈組み立てはその 7 割に収めます。8k にするなら、Ollama を 8192 にしてから、モデル設定の `context_limit` も 8192 にします。
 - 常駐時間: 既定は 5 分で、それを過ぎるとモデルが下ろされ、次の手紙で読み込み直しになります。モデル設定の `keep_alive = "2h"` は目安の値です。
 
 Ollama をアプリとして動かしている場合は、`launchctl` で入れてから Ollama のアプリを再起動します。
@@ -96,5 +96,6 @@ launchctl setenv OLLAMA_KEEP_ALIVE 2h
 
 ## 6. 次にやること
 
+- メモを入れて話す（[memo-mac.md](memo-mac.md)）
 - 評価セットを回す（`eval/run_eval.py`。採点の中身はまだ空）
 - `response_format` の json_schema が qwen3.5 に効くかを確かめる

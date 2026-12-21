@@ -2,33 +2,85 @@
 
 メモ全文を毎回入れる暫定版のやり方をやめ、``memory.select_memo_lines`` の 3 段
 （常駐・普通・一時）で選んだ行だけを、``m<行番号>: 中身`` の形で渡す。
-合計はモデル設定の文脈上限の 7 割を超えないように削る。
 
-ページを読んだ回は、ページの本文（``reader.page_message``）を手紙の後に足す。
-本文は会話の履歴にも記録にも残さない。
+渡す順番::
+
+    system: 決まりごと（prompts/<mode>.md）→ メモ → 使える道具 → タスクの経過
+    （これまでの手紙のやり取り。古い方から削る）
+    user:   今の手紙
+    user:   ページの本文（READ: で読んだ回だけ）
+
+予算（入力に使ってよいトークン数）は、モデル設定の ``context_limit`` の 7 割と、
+``context_limit`` から出力の上限を引いた値の、小さい方。Ollama は入力と出力を合わせて
+文脈の長さに収めるので、出力の分を空けておく。8GB の Mac の Ollama の既定は 4k なので、
+qwen3.5-4b のモデル設定は 4096 にしてある（Ollama を 8k にしたらモデル設定も 8192 にする）。
+
+削る順番（予算を超えたとき）:
+
+1. 決まりごと・常駐メモ・使える道具・今の手紙は削らない。これだけで超えたら ``ContextOverflowError``
+2. ページの本文は、残りに収まる長さまで後ろを切る（「途中で切っています」と書き添える）
+3. 普通と一時のメモは、残りの半分まで（``MEMO_SHARE``）。選び方の順番で入るだけ入れる
+4. タスクの経過は新しい行から、残りの半分まで（``NOTES_SHARE``）
+5. これまでの手紙のやり取りは新しい組から、残りいっぱいまで
+6. まだ残りがあれば、タスクの経過の古い行も足す
+
+ページを読んだ回: 本文は会話の履歴にも記録にも残さない。履歴は手紙のファイル
+（``history_from_letters``）から作るので、本文が履歴に入ることはない。記録では
+``log.redact_page_bodies`` が ``name`` が ``page`` のメッセージを伏せる。
+この回の MEMO を保存しないのは ``MemoryStore.propose(read_happened=True)`` が受け持つ。
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from dekimai.config import Mode, ModelConfig
 from dekimai.mailbox import Letter
+from dekimai.memory import DEFAULT_MAX_CHARS, DEFAULT_MAX_LINES, MemoLine, Tier, select_memo_lines
 
 BUDGET_RATIO = 0.7
-"""文脈上限のうち、組み立てに使ってよい割合。"""
+"""文脈上限のうち、入力の組み立てに使ってよい割合。"""
+MEMO_SHARE = 0.5
+"""削らない部分を除いた残りのうち、普通と一時のメモに使ってよい割合。"""
+NOTES_SHARE = 0.5
+"""メモを入れた後の残りのうち、タスクの経過に先に使ってよい割合。"""
+MESSAGE_OVERHEAD_TOKENS = 4
+"""メッセージ 1 通ごとに、チャットの書式が足すトークン数の見積もり。"""
+MIN_PAGE_CHARS = 200
+"""ページの本文をこれより短くしか入れられないなら、入れずに止める。"""
+
+SENDER_LABELS: dict[str, str] = {"muse": "兄の Muse", "owner": "持ち主"}
+"""手紙の差出人の呼び方。知らない差出人はそのまま書く。"""
+
+MEMO_HEADER = (
+    "## あなたのメモ\n"
+    "行の頭の m と数字はメモの番号です。メモに書いてあることを答えるときは、文の中に [m3] のように番号を書きます。"
+    "メモに無いことは断定しません。"
+)
+NOTES_HEADER = "## このタスクの経過"
+NOTES_OMITTED = "（古い経過は省きました）"
+
+
+class ContextOverflowError(ValueError):
+    """削れない部分（決まりごと、常駐メモ、道具、今の手紙）だけで予算を超えたときに投げる。"""
 
 
 def estimate_tokens(text: str) -> int:
     """トークン数のおおまかな見積もり。
 
     日本語は 1 文字 1 トークン前後、英数字は 4 文字 1 トークン前後として数える。
-    TODO: 実際のトークン数（API の usage）と比べて係数を直す。
+    実測（2026-12-21、qwen3.5:4b）: 窓口モードの決まり＋「こんにちは」で、見積もり 161 に対して
+    API の入力トークン数は 125（チャットの書式の分を含む）。見積もりは多めに出るので、予算は安全側に倒れる。
     """
     ascii_chars = sum(1 for ch in text if ord(ch) < 128)
     return (len(text) - ascii_chars) + ascii_chars // 4 + 1
+
+
+def messages_tokens(messages: list[dict[str, Any]]) -> int:
+    """messages 全体の見積もり。"""
+    return sum(estimate_tokens(str(m.get("content", ""))) + MESSAGE_OVERHEAD_TOKENS for m in messages)
 
 
 def render_memo(lines: list[Any]) -> str:
@@ -38,7 +90,79 @@ def render_memo(lines: list[Any]) -> str:
 
 def load_prompt(prompts_dir: Path, mode: Mode) -> str:
     """モードの決まりごと（prompts/<mode>.md）を読む。"""
-    return (prompts_dir / f"{mode}.md").read_text(encoding="utf-8")
+    return (prompts_dir / f"{mode}.md").read_text(encoding="utf-8").strip()
+
+
+def render_letter(letter: Letter) -> str:
+    """手紙を、モデルに渡す 1 通分の文にする。"""
+    who = SENDER_LABELS.get(letter.sender, letter.sender)
+    sep = " " if who[-1:].isascii() else ""  # 「兄の Muse からの」「持ち主からの」
+    return f"{who}{sep}からの手紙（{letter.kind}）:\n{letter.body.strip()}"
+
+
+def history_from_letters(received: list[Letter], replies: list[Letter], max_pairs: int = 6) -> list[dict[str, Any]]:
+    """これまでの手紙のやり取りを、会話の履歴（messages）にする。
+
+    ``received`` は届いた手紙（mailbox/done/）、``replies`` はデキマイの返事（mailbox/out/）。
+    返事は ``reply_to`` で手紙と組にし、新しい ``max_pairs`` 組を古い順に並べる。
+    1 通の手紙に返事が 2 通（窓口の受付と作業の返事）あれば、番号の大きい方を使う。
+    ページの本文は手紙のファイルに入らないので、ここから履歴に入ることはない。
+    関西弁のような「家の言葉」は、この履歴から毎回にじみ出る。
+    """
+    reply_by_letter: dict[str, Letter] = {}
+    for r in sorted(replies, key=lambda x: x.id):
+        if r.reply_to:
+            reply_by_letter[r.reply_to] = r
+    pairs = sorted(received, key=lambda x: x.id)[-max_pairs:] if max_pairs > 0 else []
+    messages: list[dict[str, Any]] = []
+    for letter in pairs:
+        messages.append({"role": "user", "content": render_letter(letter)})
+        reply = reply_by_letter.get(letter.id)
+        if reply is not None:
+            messages.append({"role": "assistant", "content": reply.body.strip()})
+    return messages
+
+
+def _split_history(history: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """履歴を「手紙＋返事」の組に分ける（組の途中で切らないため）。"""
+    groups: list[list[dict[str, Any]]] = []
+    for m in history:
+        if m.get("role") == "user" or not groups:
+            groups.append([m])
+        else:
+            groups[-1].append(m)
+    return groups
+
+
+def _notes_cost(lines: list[str]) -> int:
+    if not lines:
+        return 0
+    return estimate_tokens(NOTES_HEADER + "\n" + NOTES_OMITTED + "\n" + "\n".join(lines)) + 2
+
+
+@dataclass
+class BuiltContext:
+    """組み立てた結果。記録と検査に使う。"""
+
+    messages: list[dict[str, Any]]
+    memo_lines: list[MemoLine]
+    """渡したメモの行（根拠の番号の検査に使う）。"""
+    estimated_tokens: int
+    budget: int | None
+    dropped_note_lines: int = 0
+    """削ったタスクの経過の行数。"""
+    dropped_history_pairs: int = 0
+    """削った手紙のやり取りの組数。"""
+    page_chars: int | None = None
+    """渡したページの本文の字数（ページを読んでいない回は None）。"""
+    page_cut: bool = False
+    """予算に合わせてページの本文を切ったか。"""
+    notes: list[str] = field(default_factory=list)
+    """組み立てで起きたことの短いメモ（記録用）。"""
+
+    @property
+    def memo_ids(self) -> list[str]:
+        return [x.id for x in self.memo_lines]
 
 
 @dataclass
@@ -46,13 +170,22 @@ class ContextBuilder:
     model: ModelConfig
     prompts_dir: Path
     memory: Any
-    """``dekimai.memory.MemoryStore``。"""
+    """``dekimai.memory.MemoryStore``（``text()`` があればよい）。"""
+    max_memo_lines: int = DEFAULT_MAX_LINES
+    max_memo_chars: int = DEFAULT_MAX_CHARS
 
     @property
     def budget(self) -> int | None:
+        """文脈上限の 7 割（モードを問わない上限）。"""
         if self.model.context_limit is None:
             return None
         return int(self.model.context_limit * BUDGET_RATIO)
+
+    def budget_for(self, mode: Mode) -> int | None:
+        """そのモードで入力に使ってよいトークン数。出力の上限の分を空ける。"""
+        if self.model.context_limit is None:
+            return None
+        return min(int(self.model.context_limit * BUDGET_RATIO), self.model.context_limit - self.model.max_tokens_for(mode))
 
     def build(
         self,
@@ -60,12 +193,155 @@ class ContextBuilder:
         mode: Mode,
         task_notes: str = "",
         tools_text: str = "",
+        history: list[dict[str, Any]] | None = None,
+        page: Any = None,
     ) -> list[dict[str, Any]]:
-        """モデルに渡す messages を作る。
+        """モデルに渡す messages を作る。中身は ``build_with_report`` と同じ。"""
+        return self.build_with_report(letter, mode, task_notes, tools_text, history, page).messages
 
-        順番: 決まりごと → 選んだメモ → 使える道具 → タスクの経過 → 手紙（→ ページの本文）。
-        予算を超えたら、タスクの経過の古い方から削る。メモは選ぶ段階で上限を守っている。
+    def build_with_report(
+        self,
+        letter: Letter,
+        mode: Mode,
+        task_notes: str = "",
+        tools_text: str = "",
+        history: list[dict[str, Any]] | None = None,
+        page: Any = None,
+    ) -> BuiltContext:
+        """モデルに渡す messages を作り、何を入れて何を削ったかも返す。
 
-        TODO: 削り方を実装する。
+        ``page`` は ``reader.Page``（READ: で読んだ回だけ）。``history`` は ``history_from_letters`` の結果。
         """
-        raise NotImplementedError
+        from dekimai.reader import Page, page_message
+
+        budget = self.budget_for(mode)
+        prompt = load_prompt(self.prompts_dir, mode)
+        memo_text = self.memory.text()
+        letter_msg = {"role": "user", "content": render_letter(letter)}
+        tools_block = tools_text.strip()
+        report_notes: list[str] = []
+
+        def system_text(memo_lines: list[MemoLine], notes_lines: list[str], notes_omitted: bool) -> str:
+            parts = [prompt]
+            if memo_lines:
+                parts.append(MEMO_HEADER + "\n" + render_memo(memo_lines))
+            if tools_block:
+                parts.append(tools_block)
+            if notes_lines:
+                head = NOTES_HEADER + ("\n" + NOTES_OMITTED if notes_omitted else "")
+                parts.append(head + "\n" + "\n".join(notes_lines))
+            return "\n\n".join(parts)
+
+        def total(system: str, hist: list[dict[str, Any]], page_msg: dict[str, Any] | None) -> int:
+            msgs = [{"role": "system", "content": system}, *hist, letter_msg]
+            if page_msg is not None:
+                msgs.append(page_msg)
+            return messages_tokens(msgs)
+
+        # 1. 削らない部分: 決まりごと、常駐メモ、道具、今の手紙
+        resident = [
+            x for x in select_memo_lines(memo_text, letter.body, max_lines=self.max_memo_lines, max_chars=0)
+            if x.tier is Tier.RESIDENT
+        ]
+        fixed = total(system_text(resident, [], False), [], None)
+        if budget is not None and fixed > budget:
+            raise ContextOverflowError(
+                f"決まりごと・常駐メモ・道具・今の手紙だけで約 {fixed} トークンあり、予算 {budget} を超えます。"
+                "手紙を短くするか、常駐メモ（[!] の行）を減らしてください"
+            )
+        remaining = None if budget is None else budget - fixed
+
+        # 2. ページの本文（残りに収まるまで後ろを切る）
+        page_msg: dict[str, Any] | None = None
+        page_chars: int | None = None
+        page_cut = False
+        if page is not None:
+            text = page.text
+            page_msg = page_message(page)
+            if remaining is not None:
+                need = estimate_tokens(page_msg["content"]) + MESSAGE_OVERHEAD_TOKENS
+                if need > remaining:
+                    head = estimate_tokens(page_message(Page(page.url, "", True))["content"]) + MESSAGE_OVERHEAD_TOKENS
+                    room = remaining - head
+                    # 見積もりが room に収まる一番長い切り口を二分探索で探す
+                    lo, hi = 0, len(text)
+                    while lo < hi:
+                        mid = (lo + hi + 1) // 2
+                        if estimate_tokens(text[:mid]) <= room:
+                            lo = mid
+                        else:
+                            hi = mid - 1
+                    cut = lo
+                    if cut < MIN_PAGE_CHARS:
+                        raise ContextOverflowError(
+                            f"ページの本文を {MIN_PAGE_CHARS} 字も入れる余地がありません（残り約 {remaining} トークン）"
+                        )
+                    report_notes.append(f"ページの本文を {len(text)} 字から {cut} 字に切った")
+                    text = text[:cut]
+                    page_msg = page_message(Page(page.url, text, True))
+                    page_cut = True
+                remaining -= estimate_tokens(page_msg["content"]) + MESSAGE_OVERHEAD_TOKENS
+            page_chars = len(text)
+
+        # 3. 普通と一時のメモ（残りの半分まで）
+        resident_chars = sum(len(x.raw) for x in resident)
+        memo_room = self.max_memo_chars if remaining is None else min(self.max_memo_chars, int(remaining * MEMO_SHARE))
+        memo_lines = select_memo_lines(
+            memo_text, letter.body, max_lines=self.max_memo_lines, max_chars=resident_chars + max(0, memo_room)
+        )
+        if remaining is not None:
+            remaining = budget - total(system_text(memo_lines, [], False), [], page_msg)
+
+        # 4〜6. タスクの経過と、これまでの手紙のやり取り
+        note_lines = [ln for ln in task_notes.strip().splitlines() if ln.strip()]
+        groups = _split_history(history or [])
+        kept_notes: list[str] = []
+        kept_groups: list[list[dict[str, Any]]] = []
+        if remaining is None:
+            kept_notes, kept_groups = note_lines, groups
+        else:
+            notes_room = int(remaining * NOTES_SHARE)
+            for ln in reversed(note_lines):
+                if _notes_cost([ln, *kept_notes]) > notes_room:
+                    break
+                kept_notes.insert(0, ln)
+            left = remaining - _notes_cost(kept_notes)
+            for g in reversed(groups):
+                cost = messages_tokens(g)
+                if cost > left:
+                    break
+                kept_groups.insert(0, g)
+                left -= cost
+            for ln in reversed(note_lines[: len(note_lines) - len(kept_notes)]):
+                extra = _notes_cost([ln, *kept_notes]) - _notes_cost(kept_notes)
+                if extra > left:
+                    break
+                kept_notes.insert(0, ln)
+                left -= extra
+
+        dropped_notes = len(note_lines) - len(kept_notes)
+        dropped_pairs = len(groups) - len(kept_groups)
+        if dropped_notes:
+            report_notes.append(f"タスクの経過を {dropped_notes} 行削った")
+        if dropped_pairs:
+            report_notes.append(f"手紙のやり取りを {dropped_pairs} 組削った")
+
+        system = system_text(memo_lines, kept_notes, dropped_notes > 0)
+        messages: list[dict[str, Any]] = [
+            {"role": "system", "content": system},
+            *[m for g in kept_groups for m in g],
+            letter_msg,
+        ]
+        if page_msg is not None:
+            messages.append(page_msg)
+        return BuiltContext(
+            messages=messages,
+            memo_lines=memo_lines,
+            estimated_tokens=messages_tokens(messages),
+            budget=budget,
+            dropped_note_lines=dropped_notes,
+            dropped_history_pairs=dropped_pairs,
+            page_chars=page_chars,
+            page_cut=page_cut,
+            notes=report_notes,
+        )

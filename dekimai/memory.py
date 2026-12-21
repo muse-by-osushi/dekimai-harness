@@ -9,7 +9,7 @@
 選ぶ順番:
 
 1. ``[!]`` を全部（上限 12 行・800 字。超えたら古い方から落とす）
-2. 今の手紙と文字が重なる普通の行（日本語なので 2 文字組で見る）
+2. 今の手紙と文字が重なる普通の行（日本語なので 2 文字組で見る。多くの行にある組は軽く数える）
 3. 新しい普通の行
 4. ``[~]`` は最後
 
@@ -89,6 +89,28 @@ def bigrams(text: str) -> set[str]:
     return {a + b for a, b in zip(chars, chars[1:])}
 
 
+def overlap_scores(lines: list[MemoLine], query: str, corpus: list[MemoLine] | None = None) -> dict[int, float]:
+    """行ごとに、問い（手紙など）との 2 文字組の重なりの点数を返す（行番号 → 点数）。
+
+    重なった 2 文字組 1 つにつき ``1 / その 2 文字組を含む行の数`` を足す。
+    「さん」「いつ」のように多くの行にある組は軽く、「映画」のように 1 行にしか無い組は重く数える。
+    重なりが 1 つでもあれば点数は 0 より大きいので、「重なる行」の範囲は単純な重なりと同じ。
+    重さを変えるのは、上限で全部渡せないときの順番だけ。
+    """
+    corpus = corpus if corpus is not None else lines
+    query_grams = bigrams(query)
+    grams_by_line = {x.line_no: bigrams(x.text) for x in corpus}
+    df: dict[str, int] = {}
+    for grams in grams_by_line.values():
+        for g in grams & query_grams:
+            df[g] = df.get(g, 0) + 1
+    scores: dict[int, float] = {}
+    for x in lines:
+        grams = grams_by_line.get(x.line_no, bigrams(x.text))
+        scores[x.line_no] = sum(1.0 / df.get(g, 1) for g in grams & query_grams)
+    return scores
+
+
 def _fits(selected: list[MemoLine], line: MemoLine, max_lines: int, max_chars: int) -> bool:
     return len(selected) + 1 <= max_lines and sum(len(x.raw) for x in selected) + len(line.raw) <= max_chars
 
@@ -111,11 +133,10 @@ def select_memo_lines(
     selected: list[MemoLine] = list(resident)
 
     normal = [x for x in lines if x.tier is Tier.NORMAL]
-    letter_grams = bigrams(letter_text)
 
-    # 2. 手紙と重なる普通の行（重なりが多い順、同じなら新しい順）
-    scored = [(len(bigrams(x.text) & letter_grams), x) for x in normal]
-    related = [x for score, x in sorted(scored, key=lambda t: (-t[0], -t[1].line_no)) if score > 0]
+    # 2. 手紙と重なる普通の行（重なりの点数が高い順、同じなら新しい順）
+    scores = overlap_scores(normal, letter_text, corpus=lines)
+    related = [x for x in sorted(normal, key=lambda x: (-scores[x.line_no], -x.line_no)) if scores[x.line_no] > 0]
     # 3. 新しい普通の行
     newer = sorted(normal, key=lambda x: -x.line_no)
     # 4. 一時（新しい順）
@@ -197,9 +218,9 @@ class MemoryStore:
 
     def search(self, query: str, limit: int = 10) -> list[MemoLine]:
         """言葉（2 文字組の重なり）で行を探す。"""
-        grams = bigrams(query)
-        scored = [(len(bigrams(x.text) & grams), x) for x in parse_memo(self.text())]
-        hits = [x for s, x in sorted(scored, key=lambda t: (-t[0], -t[1].line_no)) if s > 0]
+        lines = parse_memo(self.text())
+        scores = overlap_scores(lines, query)
+        hits = [x for x in sorted(lines, key=lambda x: (-scores[x.line_no], -x.line_no)) if scores[x.line_no] > 0]
         return hits[:limit]
 
     def propose(self, proposal: MemoProposal, read_happened: bool = False) -> ProposalResult:

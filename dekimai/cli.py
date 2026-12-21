@@ -5,6 +5,8 @@
     dekimai once        郵便受けを 1 回だけ処理する
     dekimai run         見張りを動かし続ける
     dekimai ask 質問    モデルを 1 回だけ呼んで返事を表示する（つながるかの確認用）
+    dekimai memo 手紙   その手紙のときに渡すメモの行を表示する（モデルは呼ばない）
+    dekimai talk 手紙   メモを選んで文脈を組み立て、モデルを 1 回呼んで返事と根拠の検査を表示する
 """
 
 from __future__ import annotations
@@ -12,6 +14,8 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
+
+from datetime import datetime
 
 from dekimai.config import DEFAULT_SETTINGS_PATH, ConfigError, load_model_config, load_settings
 
@@ -113,6 +117,153 @@ def _cmd_ask(args: argparse.Namespace) -> int:
     return 0
 
 
+class FileMemo:
+    """1 つのファイルをメモとして読むだけのもの（``--memo`` で渡したとき）。書き込みはしない。"""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    def text(self) -> str:
+        return self.path.read_text(encoding="utf-8")
+
+
+class SoulMemo:
+    """データフォルダもメモの指定も無いとき、soul.md の常駐メモだけを渡す。"""
+
+    def text(self) -> str:
+        return "\n".join(soul_lines(SOUL.read_text(encoding="utf-8"))) + "\n"
+
+
+def _resolve_memo(args: argparse.Namespace):
+    """使うメモを決める。``--memo`` → データフォルダの memo.md → soul.md の順。"""
+    from dekimai.memory import MemoryStore
+
+    if getattr(args, "memo", None) is not None:
+        if not args.memo.exists():
+            raise ConfigError(f"メモのファイルが見つかりません: {args.memo}")
+        return FileMemo(args.memo), f"{args.memo}（読むだけ）"
+    if args.settings.exists():
+        settings = load_settings(args.settings, repo_root=REPO_ROOT)
+        store = MemoryStore(settings.memory_dir, settings.name_dictionary)
+        return store, str(store.path)
+    return SoulMemo(), "soul.md の常駐メモだけ（データフォルダがありません）"
+
+
+def _resolve_model(args: argparse.Namespace):
+    if getattr(args, "model", None) is not None:
+        return load_model_config(args.model)
+    if args.settings.exists():
+        return load_model_config(load_settings(args.settings, repo_root=REPO_ROOT).model_config)
+    return load_model_config(DEFAULT_MODEL_CONFIG)
+
+
+def _letter_from_args(args: argparse.Namespace):
+    from dekimai.mailbox import Letter
+
+    return Letter(
+        id="0000",
+        sender=args.sender,
+        to="dekimai",
+        kind=args.kind,
+        created_at=datetime.now().astimezone().isoformat(timespec="seconds"),
+        body=args.letter,
+    )
+
+
+def _cmd_memo(args: argparse.Namespace) -> int:
+    from dekimai.context import ContextBuilder
+
+    memo, where = _resolve_memo(args)
+    model = _resolve_model(args)
+    built = ContextBuilder(model, PROMPTS, memo).build_with_report(_letter_from_args(args), args.mode)
+    from dekimai.memory import parse_memo
+
+    total = len(parse_memo(memo.text()))
+    print(f"メモ: {where}（{total} 行中 {len(built.memo_lines)} 行を渡す）")
+    for x in built.memo_lines:
+        print(f"  {x.id:>4} [{x.tier.value}] {x.text}")
+    budget = f" / 予算 {built.budget}" if built.budget is not None else ""
+    print(f"文脈の見積もり: 約 {built.estimated_tokens} トークン{budget}（{model.name}、{args.mode}）")
+    return 0
+
+
+def _cmd_talk(args: argparse.Namespace) -> int:
+    from dekimai.caller import CallerError, ChatCaller
+    from dekimai.context import ContextBuilder, ContextOverflowError
+    from dekimai.guard.checks import check_evidence, check_hanzi
+    from dekimai.guard.repair import RepairingLoader
+    from dekimai.memory import MemoryStore
+    from dekimai.schema import parse_reply
+
+    memo, where = _resolve_memo(args)
+    if args.save_memo and not isinstance(memo, MemoryStore):
+        print("--save-memo はデータフォルダの memo.md にだけ使えます（dekimai init-data の後で、--memo を付けずに）", file=sys.stderr)
+        return 2
+    model = _resolve_model(args)
+    try:
+        built = ContextBuilder(model, PROMPTS, memo).build_with_report(_letter_from_args(args), args.mode)
+    except ContextOverflowError as e:
+        print(f"文脈に入りきりません: {e}", file=sys.stderr)
+        return 1
+    print(f"メモ: {where}（{len(built.memo_lines)} 行を渡す: {', '.join(built.memo_ids) or 'なし'}）", file=sys.stderr)
+    if args.show_context:
+        for m in built.messages:
+            print(f"----- {m['role']} -----\n{m['content']}", file=sys.stderr)
+        print("-----", file=sys.stderr)
+    print(f"{model.model} @ {model.endpoint} に聞いています…（文脈は約 {built.estimated_tokens} トークン）", file=sys.stderr)
+    try:
+        result = ChatCaller(model).chat(built.messages, args.mode)
+    except CallerError as e:
+        print(f"呼び出しのエラー: {e}", file=sys.stderr)
+        return 1
+
+    loader = RepairingLoader(model.repairs)
+    reply = parse_reply(result.text, json_loader=loader)
+    print(reply.text)
+    info = [f"{result.elapsed_seconds:.1f} 秒"]
+    if result.usage:
+        info.append(f"入力 {result.usage.get('prompt_tokens', '?')} / 出力 {result.usage.get('completion_tokens', '?')} トークン")
+    if result.stopped_by:
+        info.append(f"打ち切り: {result.stopped_by.value}")
+    print("（" + "、".join(info) + "）", file=sys.stderr)
+
+    # 根拠の番号は、渡した行に実在するかで確かめる（渡していない行の番号も外れとみなす）
+    if reply.evidence:
+        problems = check_evidence(reply, built.memo_ids)
+        verdict = problems[0].message if problems else "すべて渡したメモにあります"
+        print(f"根拠の番号: {', '.join(reply.evidence)} → {verdict}", file=sys.stderr)
+    else:
+        print("根拠の番号: なし", file=sys.stderr)
+    for p in check_hanzi(reply.text):
+        print(f"表記: {p.message}", file=sys.stderr)
+    if loader.applied:
+        print(f"修復: {', '.join(loader.applied)}", file=sys.stderr)
+    for e in reply.errors:
+        print(f"読めなかった行: {e.directive}: {e.line}（{e.message}）", file=sys.stderr)
+    for url in reply.read_urls:
+        print(f"READ: {url}（talk ではページを取りに行きません）", file=sys.stderr)
+    for t in reply.tool_calls:
+        print(f"TOOL: {t.name} {t.arguments}（talk では道具を実行しません）", file=sys.stderr)
+    for proposal in reply.memo_proposals:
+        if args.save_memo:
+            saved = memo.propose(proposal)
+            print(f"MEMO: {proposal.content} → {saved.message}", file=sys.stderr)
+        else:
+            print(f"MEMO の提案: {proposal.kind} / {proposal.content}（保存しません。--save-memo で保存）", file=sys.stderr)
+    return 0
+
+
+def _add_letter_args(p: argparse.ArgumentParser, default_mode: str) -> None:
+    p.add_argument("letter", help="手紙の本文")
+    p.add_argument("--from", dest="sender", default="muse", help="差出人（既定: muse）")
+    p.add_argument("--kind", default="質問", help="手紙の種類（既定: 質問）")
+    p.add_argument("--mode", choices=("madoguchi", "sagyo"), default=default_mode, help="窓口モードか作業モードか")
+    p.add_argument("--memo", type=Path, default=None,
+                   help="メモのファイル（既定: データフォルダの memo.md、無ければ soul.md の常駐メモだけ）")
+    p.add_argument("--model", type=Path, default=None,
+                   help="モデル設定（既定: 設定ファイルの model_config、無ければ models/qwen3.5-4b.toml）")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="dekimai", description="デキマイ ハーネス")
     parser.add_argument(
@@ -131,6 +282,14 @@ def main(argv: list[str] | None = None) -> int:
     ask.add_argument("--mode", choices=("madoguchi", "sagyo"), default="madoguchi", help="窓口モードか作業モードか")
     ask.add_argument("--no-system", action="store_true", help="決まり（prompts/）を渡さずに聞く")
     ask.set_defaults(func=_cmd_ask)
+    memo = sub.add_parser("memo", help="その手紙のときに渡すメモの行を表示する（モデルは呼ばない）")
+    _add_letter_args(memo, "sagyo")
+    memo.set_defaults(func=_cmd_memo)
+    talk = sub.add_parser("talk", help="メモを選んで文脈を組み立て、モデルを 1 回呼ぶ")
+    _add_letter_args(talk, "sagyo")
+    talk.add_argument("--show-context", action="store_true", help="モデルに渡す文脈を全部表示する")
+    talk.add_argument("--save-memo", action="store_true", help="返事の MEMO: を検査して memo.md に保存する")
+    talk.set_defaults(func=_cmd_talk)
     args = parser.parse_args(argv)
     try:
         return args.func(args)

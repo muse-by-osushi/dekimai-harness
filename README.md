@@ -3,9 +3,9 @@
 8GB の Mac で動く小型ローカル LLM「デキマイ」を、迷ったら「分からない」と言い、
 メモと手紙で兄の Muse と働ける弟にするためのハーネスです。
 
-> **いまの状態: 骨組み ＋ 呼び出し器。** 設定、手紙の読み書き、検査と修復、道具と確認待ち、読む手の安全検査、メモの 3 段の選び方、評価セットの形、
-> モデルの呼び出し器（`python3 -m dekimai ask` で 1 回話せます）まで入っています。
-> 手紙に返事をする部分（文脈組み立て、見張りの処理）はまだ中身がありません。
+> **いまの状態: 骨組み ＋ 呼び出し器 ＋ 文脈組み立て。** 設定、手紙の読み書き、検査と修復、道具と確認待ち、読む手の安全検査、メモの 3 段の選び方、評価セットの形、
+> モデルの呼び出し器、文脈組み立て（`python3 -m dekimai talk` でメモを入れて 1 回話せます）まで入っています。
+> 手紙に返事をする部分（見張りの処理）と評価セットの採点はまだ中身がありません。
 > 実機では今も暫定版の watcher が動いています（[今の版からの移行](#今の版からの移行)）。
 
 ## デキマイとは
@@ -95,7 +95,8 @@ dekimai-harness/
 ├── prompts/                # 窓口モード・作業モードの決まり
 ├── docs/
 │   ├── letters.md          # 兄 Muse 向けの手紙の書き方
-│   └── ollama-mac.md       # Mac で呼び出し器を試す手順
+│   ├── ollama-mac.md       # Mac で呼び出し器を試す手順
+│   └── memo-mac.md         # Mac でメモを入れて話す手順
 ├── examples/               # memo.md の書き方の例（架空の名前と予定）
 ├── eval/
 │   ├── cases/              # 評価セット（1 問 1 ファイル）
@@ -137,13 +138,16 @@ cd dekimai-harness
 python3 -m dekimai init-data   # ~/dekimai-data と設定ファイルのひな形を作る
 python3 -m dekimai check       # 設定を読んで中身を表示する
 python3 -m dekimai ask "こんにちは"   # モデルを 1 回だけ呼ぶ（Ollama が要る）
+python3 -m dekimai memo "映画はいつ？" # その手紙で渡すメモの行を見る（モデルは呼ばない）
+python3 -m dekimai talk "映画はいつ？" # メモを入れて 1 回話し、根拠の番号を確かめる
 
 python3 -m unittest discover -s tests -t .   # テスト
 python3 eval/run_eval.py --validate-only     # 評価セットの形を確かめる
+python3 eval/run_eval.py --context-only      # 評価セットの文脈が予算に収まるかを確かめる
 ```
 
 `python3 -m dekimai run`（見張りを動かし続ける）は、骨組みの段階ではまだ手紙を処理できません。
-Mac の Ollama で呼び出し器を試す手順は [docs/ollama-mac.md](docs/ollama-mac.md) にあります。
+Mac の Ollama で呼び出し器を試す手順は [docs/ollama-mac.md](docs/ollama-mac.md)、メモを入れて話す手順は [docs/memo-mac.md](docs/memo-mac.md) にあります。
 
 ## 今の版からの移行
 
@@ -192,6 +196,7 @@ memo.md は暫定版のまま 1 行 1 メモで、行の頭の印で 3 段に分
 | なし | 普通 | 今の手紙と 2 文字組で重なる行、次に新しい行から渡す |
 | `[~]` | 一時 | 空きがあるときだけ渡す |
 
+「さん」のように多くの行にある 2 文字組は軽く数えるので、上限で全部渡せないときは「映画」のように手紙と固有に重なる行が先に入ります。
 渡すときは元の並びに戻すので、弟が読む順番は毎回変わりません。同じメモを重ねて書かないよう、重複も機械的に止めます。
 どの行を常駐にするかは持ち主が決めます（例は [examples/memo.example.md](examples/memo.example.md)）。
 関西弁のような「家の言葉」はメモには書かず、会話の履歴からにじみ出るものとして扱います。

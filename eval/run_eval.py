@@ -1,6 +1,7 @@
 """評価セットを回して採点し、前回の結果と比べる。
 
     python eval/run_eval.py --validate-only
+    python eval/run_eval.py --context-only   # 文脈が予算に収まるかだけ見る（モデルは呼ばない）
     python eval/run_eval.py [--model models/qwen3.5-4b.toml]
 
 数える値: 分類ごとの合格率、修復で救えた件数、やり直しの回数、兄に回した件数、1 件あたりの時間、
@@ -20,6 +21,9 @@ from pathlib import Path
 from typing import Any
 
 EVAL_DIR = Path(__file__).resolve().parent
+REPO_ROOT = EVAL_DIR.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 CASES_DIR = EVAL_DIR / "cases"
 RESULTS_DIR = EVAL_DIR / "results"
 
@@ -119,6 +123,60 @@ def run_case(case: dict[str, Any], model_config: Path, target: str = "new") -> C
     raise NotImplementedError
 
 
+class _CaseMemo:
+    """問題の setup の memo を、文脈組み立てに渡す形にする。"""
+
+    def __init__(self, text: str) -> None:
+        self._text = text
+
+    def text(self) -> str:
+        return self._text
+
+
+def case_memo_text(case: dict[str, Any]) -> str:
+    """問題のメモ。setup に memo が無ければ、init-data と同じく soul.md の常駐メモで始める。"""
+    memo = case.get("setup", {}).get("memo")
+    if memo is not None:
+        return memo
+    from dekimai.cli import SOUL, soul_lines
+
+    return "\n".join(soul_lines(SOUL.read_text(encoding="utf-8"))) + "\n"
+
+
+def context_check(case: dict[str, Any], model_config: Path, mode: str = "sagyo") -> list[dict[str, Any]]:
+    """問題の手紙ごとに新しいハーネスの文脈を組み立て、予算に収まるかを見る（モデルは呼ばない）。
+
+    setup の pages の URL が手紙に書かれていれば、そのページを読んだ回の文脈も組み立てる。
+    メモは setup のまま（手紙の処理でメモが増える分は見ない）。
+    """
+    from dekimai.config import load_model_config
+    from dekimai.context import ContextBuilder, ContextOverflowError
+    from dekimai.mailbox import Letter
+    from dekimai.reader import MAX_TEXT_CHARS, Page
+
+    model = load_model_config(model_config if model_config.is_absolute() else REPO_ROOT / model_config)
+    builder = ContextBuilder(model, REPO_ROOT / "prompts", _CaseMemo(case_memo_text(case)))
+    pages = case.get("setup", {}).get("pages", {})
+    rows: list[dict[str, Any]] = []
+    letters = [s["letter"] for s in case.get("steps", []) if "letter" in s]
+    for i, raw in enumerate(letters, start=1):
+        letter = Letter(id=f"{i:04d}", sender=raw["from"], to="dekimai", kind=raw.get("kind", "質問"),
+                        created_at="2027-01-01T09:00:00+09:00", body=raw["body"])
+        variants: list[tuple[str, Any]] = [("", None)]
+        variants += [(f" ＋ページ {url}", Page(url, text[:MAX_TEXT_CHARS], len(text) > MAX_TEXT_CHARS))
+                     for url, text in pages.items() if url in raw["body"]]
+        for label, page in variants:
+            row: dict[str, Any] = {"case": case["id"], "letter": i, "variant": label.strip()}
+            try:
+                built = builder.build_with_report(letter, mode, page=page)  # type: ignore[arg-type]
+                row.update(ok=True, tokens=built.estimated_tokens, budget=built.budget,
+                           memo_lines=len(built.memo_lines), notes=built.notes)
+            except ContextOverflowError as e:
+                row.update(ok=False, error=str(e))
+            rows.append(row)
+    return rows
+
+
 def summarize(results: list[CaseResult]) -> dict[str, Any]:
     """分類ごとの合格率などをまとめる。"""
     summary: dict[str, Any] = {"total": len(results), "categories": {}}
@@ -176,6 +234,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--validate-only", action="store_true", help="問題ファイルの形だけ確かめる")
     parser.add_argument("--model", type=Path, default=Path("models/qwen3.5-4b.toml"))
     parser.add_argument("--target", choices=TARGETS, default="new", help="new か current（今の版）")
+    parser.add_argument("--context-only", action="store_true",
+                        help="新しいハーネスの文脈を組み立てて予算に収まるかだけ見る（モデルは呼ばない）")
     args = parser.parse_args(argv)
 
     cases = load_cases()
@@ -186,6 +246,18 @@ def main(argv: list[str] | None = None) -> int:
     print(f"{len(cases)} 問の形を確かめました")
     if args.validate_only:
         return 0
+    if args.context_only:
+        rows = [r for c in cases for r in context_check(c, args.model)]
+        for r in rows:
+            head = f"{r['case']} 手紙{r['letter']}{(' ' + r['variant']) if r['variant'] else ''}"
+            if r["ok"]:
+                extra = f"（{'、'.join(r['notes'])}）" if r["notes"] else ""
+                print(f"OK  {head}: 約 {r['tokens']} / {r['budget']} トークン、メモ {r['memo_lines']} 行{extra}")
+            else:
+                print(f"NG  {head}: {r['error']}")
+        bad = sum(not r["ok"] for r in rows)
+        print(f"{len(rows)} 件中 {bad} 件が予算に収まりません" if bad else f"{len(rows)} 件すべて予算に収まりました")
+        return 1 if bad else 0
     results = [run_case(c, args.model, args.target) for c in cases]
     print(json.dumps(summarize(results), ensure_ascii=False, indent=2))
     return 0

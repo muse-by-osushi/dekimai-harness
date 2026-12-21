@@ -60,6 +60,7 @@
 
 ```sh
 python eval/run_eval.py --validate-only   # 問題ファイルの形だけ確かめる
+python eval/run_eval.py --context-only    # 新しい版の文脈が予算に収まるかだけ見る（モデルは呼ばない）
 python eval/run_eval.py                   # 新しい版で採点して前回と比べる（これから実装）
 python eval/run_eval.py --target current  # 今の版で採点する（これから実装）
 ```
