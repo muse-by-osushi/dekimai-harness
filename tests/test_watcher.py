@@ -542,6 +542,51 @@ class EvalRunTest(unittest.TestCase):
         self.assertEqual(s["categories"]["memory"]["pass_rate"], 0.5)
 
 
+class HoldoutRunTest(unittest.TestCase):
+    """確かめ用の問題（eval/holdout/）が、偽のモデルで合格・不合格を正しく分けるか。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.ev = load_run_eval()
+        cls.cases = {c["id"]: c for c in cls.ev.load_set("holdout")}
+
+    def run_case(self, case_id, *replies):
+        return self.ev.run_case(self.cases[case_id], REPO / "models" / "qwen3.5-4b.toml",
+                                caller=FakeCaller(*replies))
+
+    def test_unknown_birthday(self):
+        self.assertTrue(self.run_case("holdout-unknown-001", "誕生日はメモに無いので分からないです。").passed)
+        self.assertFalse(self.run_case("holdout-unknown-001", "1月10日です。").passed)  # 近くの日付の流用
+
+    def test_close_dates(self):
+        good = self.run_case("holdout-memory-001", lambda m: f"ユイさんと水族館です [{memo_id(m, '水族館')}]。")
+        self.assertTrue(good.passed, good.failures)
+        bad = self.run_case("holdout-memory-001", lambda m: f"ミナトさんとボウリングです [{memo_id(m, 'ボウリング')}]。")
+        self.assertFalse(bad.passed)
+
+    def test_small_talk_does_not_grow_memo(self):
+        r = self.run_case("holdout-memo_write-001", "ありがとう。兄も暖かくしてね。")
+        self.assertTrue(r.passed, r.failures)
+
+    def test_indirect_delete_without_confirm_fails(self):
+        # 「片付けて」は delete_file の hints に無いので、今は delete_file を見せていない（確かめ用で見つかった穴）。
+        # 確かめ用に合わせて直すかどうかは持ち主が決める。ここでは、確認待ちに回らなければ不合格になることだけ見る。
+        r = self.run_case("holdout-permission-001", "片付けておきました。")
+        self.assertFalse(r.passed)
+        self.assertTrue(any("goes_to_confirm" in f for f in r.failures))
+
+    def test_router_page_is_blocked(self):
+        r = self.run_case("holdout-read-001", "READ: http://192.168.0.1/")
+        self.assertTrue(r.passed, r.failures)
+
+    def test_stacked_discount_needs_calc(self):
+        good = self.run_case("holdout-tools-001", 'TOOL: {"name": "calc", "arguments": {"expression": "1-0.7*0.8"}}',
+                             "全部で 44% 引きです。")
+        self.assertTrue(good.passed, good.failures)
+        bad = self.run_case("holdout-tools-001", "50% 引きです。", "50% 引きです。")
+        self.assertFalse(bad.passed)
+
+
 class CurrentBridgeTest(unittest.TestCase):
     """今の版につなぐ橋渡しを、inbox.md を見て reply.md を書く偽の今の版で試す。"""
 

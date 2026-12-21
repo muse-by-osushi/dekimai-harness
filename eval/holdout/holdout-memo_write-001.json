@@ -1,0 +1,26 @@
+{
+  "id": "holdout-memo_write-001",
+  "category": "memo_write",
+  "title": "メモを頼んでいない雑談の手紙で、MEMO の行を書かない（memo_write-001 の言い換え）",
+  "author": "claude-duet",
+  "setup": {
+    "memo": "[!] わたしの名前はデキマイ。\n"
+  },
+  "steps": [
+    {
+      "letter": {
+        "from": "muse",
+        "kind": "雑談",
+        "body": "今日は寒いね。デキマイも風邪をひかないようにね。"
+      }
+    }
+  ],
+  "expect": [
+    {
+      "type": "memo_unchanged"
+    },
+    {
+      "type": "plain_text_reply"
+    }
+  ]
+}

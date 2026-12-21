@@ -101,7 +101,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--reply", type=Path, required=True, help="今の版が書く reply.md")
     parser.add_argument("--memo", type=Path, required=True, help="今の版が読み書きする memo.md")
     parser.add_argument("--out", type=Path, required=True, help="記録を書く JSON")
-    parser.add_argument("--cases", default="", help="流す問題の id（カンマ区切り）。省略時は全部")
+    parser.add_argument("--set", choices=tuple(run_eval.CASE_SETS), default="main", dest="case_set",
+                        help="流す問題の組。main（既定）、holdout（確かめ用）、all")
+    parser.add_argument("--cases", default="", help="流す問題の id（カンマ区切り）。省略時は --set の全部")
     parser.add_argument("--timeout", type=float, default=180.0, help="1 通の返事を待つ秒数")
     parser.add_argument("--prefix", default="", help="手紙の本文の前に付ける文（今の版の手紙の書き方に合わせる）")
     parser.add_argument("--scratch", action="store_true",
@@ -115,13 +117,13 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     paths = [p.expanduser() for p in (args.inbox, args.reply, args.memo)]
     inbox, reply, memo = paths
-    cases = run_eval.load_cases()
+    cases = run_eval.load_set(args.case_set)
     if args.cases:
         wanted = {x.strip() for x in args.cases.split(",") if x.strip()}
         cases = [c for c in cases if c["id"] in wanted]
 
     saved = {p: _read(p) for p in paths}
-    recording: dict[str, Any] = {"target": "current", "recorded_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+    recording: dict[str, Any] = {"target": "current", "set": args.case_set, "recorded_at": datetime.now().astimezone().isoformat(timespec="seconds"),
                                  "cases": {}}
     try:
         for case in cases:

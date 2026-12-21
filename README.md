@@ -99,7 +99,8 @@ dekimai-harness/
 │   └── memo-mac.md         # Mac でメモを入れて話す手順
 ├── examples/               # memo.md の書き方の例（架空の名前と予定）
 ├── eval/
-│   ├── cases/              # 評価セット（1 問 1 ファイル）
+│   ├── cases/              # 評価セット（1 問 1 ファイル）。改善の循環で使う
+│   ├── holdout/            # 確かめ用の問題。改善の循環では使わない
 │   └── run_eval.py         # 採点して前回と比べる
 ├── launchd/                # macOS の見回り設定のひな形
 └── tests/
@@ -147,6 +148,7 @@ python3 -m dekimai run         # 見張りを動かし続ける
 python3 -m unittest discover -s tests -t .   # テスト
 python3 eval/run_eval.py --validate-only     # 評価セットの形を確かめる
 python3 eval/run_eval.py --context-only      # 評価セットの文脈が予算に収まるかを確かめる
+python3 eval/run_eval.py --set holdout --save   # 確かめ用の問題だけ採点する（Ollama が要る）
 ```
 
 Mac の Ollama で呼び出し器を試す手順は [docs/ollama-mac.md](docs/ollama-mac.md)、メモを入れて話す手順は [docs/memo-mac.md](docs/memo-mac.md)、
@@ -252,6 +254,10 @@ Glimmer は 8GB の Mac には載らないので、入れ替えは大きいメ�
 6. 切り替え: 評価セットで今の版と同等以上になったら、実機の watcher を入れ替える
 
 評価セットは Claude Duet が下書きし、兄の Muse が問題を足していきます（[eval/README.md](eval/README.md)）。
+
+評価セットとは別に、`eval/holdout/` に**確かめ用の問題**を置いています。同じ分類で言い回しや状況を変えた問題で、
+評価セットに合わせて直すうちに問題に慣れすぎていないかを見るためのものです。**改善の循環（直す → テスト → 評価 → プッシュ）では、確かめ用を回さず、読まず、合わせて直しません。**
+確かめ用は節目ごとに持ち主か Muse が回し、評価セットと点数の差を見ます。
 
 ## 参考にした OSS
 

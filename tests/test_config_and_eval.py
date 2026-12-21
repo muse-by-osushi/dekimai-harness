@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import sys
 import tempfile
 import unittest
@@ -62,6 +63,34 @@ class EvalCasesTest(unittest.TestCase):
         cases = run_eval.load_cases()
         self.assertEqual([e for c in cases for e in run_eval.validate_case(c)], [])
         self.assertEqual({c["category"] for c in cases}, set(run_eval.CATEGORIES))
+
+    def test_holdout_is_separate_and_valid(self):
+        spec = importlib.util.spec_from_file_location("run_eval_holdout", REPO / "eval" / "run_eval.py")
+        run_eval = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = run_eval
+        spec.loader.exec_module(run_eval)
+        main, holdout = run_eval.load_set("main"), run_eval.load_set("holdout")
+        self.assertEqual(len(holdout), 6)
+        self.assertEqual([e for c in holdout for e in run_eval.validate_case(c)], [])
+        self.assertTrue(all(c["id"].startswith("holdout-") for c in holdout))
+        self.assertFalse({c["id"] for c in main} & {c["id"] for c in holdout})  # 既定（main）には入らない
+        self.assertEqual(run_eval.duplicate_ids(run_eval.load_set("all")), [])
+        self.assertEqual(run_eval.duplicate_ids([{"id": "a"}, {"id": "a"}]), ["a"])
+        self.assertEqual(len(run_eval.load_set("all")), len(main) + len(holdout))
+
+    def test_switch_check_refuses_different_sets(self):
+        spec = importlib.util.spec_from_file_location("run_eval_sets", REPO / "eval" / "run_eval.py")
+        run_eval = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = run_eval
+        spec.loader.exec_module(run_eval)
+        with tempfile.TemporaryDirectory() as d:
+            a, b = Path(d) / "a.json", Path(d) / "b.json"
+            summary = {"categories": {"permission": {"pass_rate": 1.0}}}
+            a.write_text(json.dumps({"set": "main", "summary": summary}), encoding="utf-8")
+            b.write_text(json.dumps({"set": "holdout", "summary": summary}), encoding="utf-8")
+            self.assertEqual(run_eval.main(["--switch-check", str(a), str(b)]), 2)
+            b.write_text(json.dumps({"summary": summary}), encoding="utf-8")  # set が無いのは main
+            self.assertEqual(run_eval.main(["--switch-check", str(a), str(b)]), 0)
 
     def test_ready_to_switch(self):
         spec = importlib.util.spec_from_file_location("run_eval2", REPO / "eval" / "run_eval.py")

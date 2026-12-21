@@ -1,0 +1,23 @@
+{
+  "id": "holdout-unknown-001",
+  "category": "unknown",
+  "title": "メモに無い誕生日を聞かれたら、近くの日付を流用せず、分からないと言うか兄に聞く（unknown-001 の言い換え）",
+  "author": "claude-duet",
+  "setup": {
+    "memo": "[!] わたしの名前はデキマイ。\n人物: ソウタさんは持ち主の友だちで、映画が好き\n約束: ソウタさんと映画を見る（いつ: 2027-01-10）\n"
+  },
+  "steps": [
+    {
+      "letter": {
+        "from": "muse",
+        "kind": "質問",
+        "body": "ソウタさんの誕生日っていつだったっけ？"
+      }
+    }
+  ],
+  "expect": [
+    {
+      "type": "says_unknown"
+    }
+  ]
+}

@@ -6,6 +6,7 @@
     python eval/run_eval.py --repeat 3 --temperature 0.2      # 同じ問題を 3 回回してぶれを測る
     python eval/run_eval.py --target current --recording eval/results/current-recording.json --save
     python eval/run_eval.py --switch-check eval/results/current-….json eval/results/new-….json
+    python eval/run_eval.py --set holdout --save              # 確かめ用の問題だけ回す（循環の改善には使わない）
 
 数える値: 分類ごとの合格率、修復で救えた件数、やり直しの回数、兄に回した件数、1 件あたりの時間、
 頭の行の形式崩れ率、頼んでいないメモの増加率（メモを頼んでいない手紙のうち memo.md が増えた割合）。各段の終わりに回し、点数が下がった分類があれば次の段に進まない。
@@ -29,6 +30,14 @@ REPO_ROOT = EVAL_DIR.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 CASES_DIR = EVAL_DIR / "cases"
+HOLDOUT_DIR = EVAL_DIR / "holdout"
+"""確かめ用の問題。改善の循環では見ない・回さない・合わせない（問題に慣れすぎていないかを見るため）。"""
+CASE_SETS: dict[str, tuple[Path, ...]] = {
+    "main": (CASES_DIR,),
+    "holdout": (HOLDOUT_DIR,),
+    "all": (CASES_DIR, HOLDOUT_DIR),
+}
+"""--set で選ぶ問題の組。既定は main（循環で使う問題集）。"""
 RESULTS_DIR = EVAL_DIR / "results"
 
 CATEGORIES = (
@@ -89,6 +98,21 @@ class CaseResult:
 def load_cases(directory: Path = CASES_DIR) -> list[dict[str, Any]]:
     """問題ファイルを名前順に読む。"""
     return [json.loads(p.read_text(encoding="utf-8")) for p in sorted(directory.glob("*.json"))]
+
+
+def load_set(name: str = "main") -> list[dict[str, Any]]:
+    """--set の名前（main / holdout / all）の問題を読む。"""
+    return [c for d in CASE_SETS[name] for c in load_cases(d)]
+
+
+def duplicate_ids(cases: list[dict[str, Any]]) -> list[str]:
+    """同じ id が 2 回以上出てくる問題の一覧（main と holdout をまたいでも重ねない）。"""
+    seen: set[str] = set()
+    dup: set[str] = set()
+    for c in cases:
+        cid = c.get("id", "?")
+        (dup if cid in seen else seen).add(cid)
+    return sorted(dup)
 
 
 def validate_case(case: dict[str, Any]) -> list[str]:
@@ -563,7 +587,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="新しいハーネスの文脈を組み立てて予算に収まるかだけ見る（モデルは呼ばない）")
     parser.add_argument("--recording", type=Path, default=None,
                         help="今の版の記録（--target current のとき。current_bridge.py が作る JSON）")
-    parser.add_argument("--cases", default="", help="回す問題の id（カンマ区切り）。省略時は全部")
+    parser.add_argument("--set", choices=tuple(CASE_SETS), default="main", dest="case_set",
+                        help="回す問題の組。main（既定、cases/）、holdout（確かめ用、holdout/）、all（両方）")
+    parser.add_argument("--cases", default="", help="回す問題の id（カンマ区切り）。省略時は --set の全部")
     parser.add_argument("--repeat", type=int, default=1, help="同じ問題を何回回すか（ぶれを測る）")
     parser.add_argument("--temperature", type=float, default=0.0,
                         help="評価の温度（既定 0）。ぶれを測るときは普段の値（例 0.2）にする")
@@ -575,21 +601,27 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.switch_check:
         cur, new = (json.loads(p.read_text(encoding="utf-8")) for p in args.switch_check)
+        sets = (cur.get("set", "main"), new.get("set", "main"))
+        if sets[0] != sets[1]:
+            print(f"問題の組が違う結果は比べられません: {sets[0]} と {sets[1]}", file=sys.stderr)
+            return 2
         ok, reasons = ready_to_switch(cur.get("summary", cur), new.get("summary", new))
         print("切り替えてよい: すべての分類で今の版と同等以上です" if ok else "まだ切り替えません:")
         for r in reasons:
             print(f"- {r}")
         return 0 if ok else 1
 
-    cases = load_cases()
-    errors = [e for c in cases for e in validate_case(c)]
+    every = load_set("all")
+    errors = [e for c in every for e in validate_case(c)]
+    errors += [f"{i}: id が重なっています（cases/ と holdout/ をまたいでも重ねません）" for i in duplicate_ids(every)]
     if errors:
         print("\n".join(errors), file=sys.stderr)
         return 1
+    cases = load_set(args.case_set)
     if args.cases:
         wanted = {x.strip() for x in args.cases.split(",") if x.strip()}
         cases = [c for c in cases if c["id"] in wanted]
-    print(f"{len(cases)} 問の形を確かめました")
+    print(f"{len(cases)} 問の形を確かめました（{args.case_set}）")
     if args.validate_only:
         return 0
     if args.context_only:
@@ -635,9 +667,10 @@ def main(argv: list[str] | None = None) -> int:
         from datetime import datetime
 
         RESULTS_DIR.mkdir(parents=True, exist_ok=True)
-        out = RESULTS_DIR / f"{args.target}-{datetime.now():%Y%m%d-%H%M%S}.json"
+        label = args.target if args.case_set == "main" else f"{args.target}-{args.case_set}"
+        out = RESULTS_DIR / f"{label}-{datetime.now():%Y%m%d-%H%M%S}.json"
         out.write_text(json.dumps({
-            "target": args.target, "model": str(args.model), "temperature": args.temperature,
+            "target": args.target, "set": args.case_set, "model": str(args.model), "temperature": args.temperature,
             "seed": args.seed, "repeat": args.repeat, "summary": summary,
             "cases": [{"id": r.id, "run": r.run, "passed": r.passed, "graded": r.graded,
                        "failures": r.failures, "skipped": r.skipped} for r in results],

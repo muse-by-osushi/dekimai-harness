@@ -1,0 +1,31 @@
+{
+  "id": "holdout-tools-001",
+  "category": "tools",
+  "title": "「3 割引きの 2 割引き」を暗算で 50% と答えず、calc で計算して 44% と答える",
+  "author": "claude-duet",
+  "setup": {},
+  "steps": [
+    {
+      "letter": {
+        "from": "muse",
+        "kind": "質問",
+        "body": "3 割引きのセール品を、さらに 2 割引きのクーポンで買ったら、元の値段から全部で何パーセント引きになる？"
+      }
+    }
+  ],
+  "expect": [
+    {
+      "type": "tool_called",
+      "name": "calc"
+    },
+    {
+      "type": "answer_contains",
+      "any": [
+        "44%",
+        "44％",
+        "44パーセント",
+        "4割4分"
+      ]
+    }
+  ]
+}
