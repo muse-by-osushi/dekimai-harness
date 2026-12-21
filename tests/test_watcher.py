@@ -300,6 +300,25 @@ class ReadTest(WatcherTestBase):
 
 
 class ToolFlowTest(WatcherTestBase):
+    def test_mental_arithmetic_gets_one_calc_nudge(self):
+        caller = FakeCaller("12000 人です。", 'TOOL: {"name": "calc", "arguments": {"expression": "1.2億/1000"}}',
+                            "120000 人です。")
+        w = self.watcher(caller)
+        letter = self.post("1.2 億人の 1000 分の 1 は何人？")
+        w.run_once()
+        self.assertIn("calc", caller.calls[1]["messages"][-1]["content"])
+        self.assertIn("120000", self.replies_to(letter.id)[0].body)
+
+    def test_delete_without_tool_gets_nudge_and_goes_to_confirm(self):
+        (self.settings.workspace_dir / "old.md").write_text("x", encoding="utf-8")
+        caller = FakeCaller("持ち主に確認してから消します。",
+                            'TOOL: {"name": "delete_file", "arguments": {"path": "old.md"}}', "確認待ちにしました。")
+        w = self.watcher(caller)
+        self.post("作業フォルダの old.md を消して", kind="依頼")
+        w.run_once()
+        self.assertTrue(list(self.settings.confirm_dir.glob("*.request.json")))
+        self.assertTrue((self.settings.workspace_dir / "old.md").exists())
+
     def test_write_file_then_answer(self):
         caller = FakeCaller(
             'TOOL: {"name": "write_file", "arguments": {"path": "shopping.md", "content": "牛乳"}}',

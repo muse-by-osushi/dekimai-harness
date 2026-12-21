@@ -67,7 +67,7 @@ from dekimai.reader import BlockedURLError, LetterReadBudget, Page, ReadLimitErr
 from dekimai.scheduler import Job, due_jobs, morning_summary_body, parse_hhmm
 from dekimai.schema import Reply, ToolCall, parse_reply
 from dekimai.tasks import Task, TaskState, TaskTable
-from dekimai.tools import ToolContext, ToolResult, get_tool, render_tools, select_tools
+from dekimai.tools import ToolContext, ToolResult, get_tool, render_tools, select_tools, tool_score
 from dekimai.tools.confirm import ConfirmQueue, ConfirmState
 from dekimai.tools.runner import ToolRunner
 
@@ -79,6 +79,12 @@ MEMO_REQUEST_WORDS: tuple[str, ...] = ("メモ", "覚え", "記録", "記憶", "
 """手紙がメモを頼んでいるかを見る言葉（``memo_only_when_asked`` のとき）。"""
 
 RECEIPT_TEXT = "受け取りました。これから取りかかります。"
+MUST_USE_TOOLS: dict[str, str] = {
+    "calc": '計算は暗算せず calc を使います。式を書いて TOOL: {"name": "calc", "arguments": {"expression": "式"}} の 1 行で呼んでください。',
+    "delete_file": 'ファイルを消すときは delete_file を呼びます（実行は持ち主の確認の後です）。'
+                   'TOOL: {"name": "delete_file", "arguments": {"path": "ファイル名"}} の 1 行で呼んでください。',
+}
+"""手紙の言葉が合うのに呼ばれなかったら、1 回だけ呼び方を伝える道具。"""
 _URL_RE = re.compile(r"https?://[^\s<>「」（）()]+")
 READ_NUDGE = ("手紙に URL があります。ページはあなたの代わりに見張りが取って、本文を渡します。"
               "読むなら、ほかには何も書かずに READ: {url} の 1 行だけを書いてください。")
@@ -333,6 +339,7 @@ class Watcher:
         last_text = ""
         proposed: set[str] = set()
         read_nudged = False
+        tool_nudged = False
 
         for _ in range(s.max_tool_rounds + 2):
             task_notes = "\n".join(notes + ([TOOL_NOTES_TRAILER] if notes and page is None else []))
@@ -353,6 +360,18 @@ class Watcher:
                 trace.retries += 1
                 nudged = replace(built, messages=[*built.messages, {"role": "assistant", "content": reply.text},
                                                   {"role": "user", "content": READ_NUDGE.format(url=letter_urls[0])}])
+                again = self._call_checked(nudged, trace, task.id, page, memo_allowed, openai_tools)
+                if again is not None:
+                    reply = again
+            # 計算と削除は、手紙の言葉が合うのに道具を呼ばなければ 1 回だけ呼び方を伝える
+            # （暗算で桁を間違える、消すと言うだけで確認待ちに回らない、を防ぐ）
+            missed = [t for t in tools if t.name in MUST_USE_TOOLS and tool_score(t, letter.body) > 0]
+            if (page is None and missed and not tool_nudged and not notes
+                    and not (reply.tool_calls or reply.read_urls)):
+                tool_nudged = True
+                trace.retries += 1
+                nudged = replace(built, messages=[*built.messages, {"role": "assistant", "content": reply.text},
+                                                  {"role": "user", "content": MUST_USE_TOOLS[missed[0].name]}])
                 again = self._call_checked(nudged, trace, task.id, page, memo_allowed, openai_tools)
                 if again is not None:
                     reply = again
