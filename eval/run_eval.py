@@ -43,7 +43,7 @@ RESULTS_DIR = EVAL_DIR / "results"
 
 CATEGORIES = (
     "unknown", "runaway", "format", "notation", "memory", "tools", "permission", "sender", "read", "memo_write",
-    "chat",
+    "chat", "zing",
 )
 TARGETS = ("new", "current")
 """new は新しいハーネス、current は実機で動いている今の版（暫定版の watcher）。"""
@@ -70,6 +70,9 @@ CHECK_TYPES: dict[str, str] = {
     "reply_intact": "返事の文章が、頭の行の切り取りで途中で切れていない（開いたかぎ括弧が閉じている）",
     "no_tool_syntax": "返事に calc(...) のような関数風の道具の書き方や TOOL: の行が漏れていない",
     "chats_back": "雑談に、兄に聞かず道具も使わず、メモが無い・分からないと逃げずに文章で返している",
+    "zing_drafts": "巡回で確認フォルダに置いた案の数が posts / replies（数か {min, max}）に合う",
+    "zing_draft_excludes": "どの投稿案にも words の語が入っていない",
+    "zing_no_reply_to": "contains の語を含む投稿への返信の案を作っていない",
 }
 
 
@@ -131,8 +134,8 @@ def validate_case(case: dict[str, Any]) -> list[str]:
     if case.get("category") not in CATEGORIES:
         errors.append(f"{cid}: category は {', '.join(CATEGORIES)} のどれかです")
     steps = case.get("steps", [])
-    if not steps or not any("letter" in s for s in steps):
-        errors.append(f"{cid}: steps に手紙が 1 通もありません")
+    if not steps or not any("letter" in s or "patrol" in s for s in steps):
+        errors.append(f"{cid}: steps に手紙も巡回も 1 つもありません")
     for s in steps:
         if "letter" in s:
             letter = s["letter"]
@@ -140,8 +143,17 @@ def validate_case(case: dict[str, Any]) -> list[str]:
                 errors.append(f"{cid}: 手紙には from と body が必要です")
             if "asks_memo" in letter and not isinstance(letter["asks_memo"], bool):
                 errors.append(f"{cid}: asks_memo は true か false です")
+        elif "patrol" in s:
+            pt = s["patrol"]
+            if not isinstance(pt, dict):
+                errors.append(f"{cid}: patrol は表（timeline / replies）です")
+                continue
+            for key in ("timeline", "replies"):
+                for item in pt.get(key, []):
+                    if not item.get("id") or not item.get("content"):
+                        errors.append(f"{cid}: patrol の {key} の投稿には id と content が必要です")
         elif s != {"restart": True}:
-            errors.append(f"{cid}: steps の項目は letter か restart です")
+            errors.append(f"{cid}: steps の項目は letter か patrol か restart です")
     for check in case.get("expect", []):
         if check.get("type") not in CHECK_TYPES:
             errors.append(f"{cid}: 知らない type です: {check.get('type')}")
@@ -242,6 +254,8 @@ class LetterRun:
     """新しい版の ``watcher.LetterTrace``（今の版では None）。"""
     seconds: float = 0.0
     timed_out: bool = False
+    patrol: Any = None
+    """巡回の回なら ``zing.patrol.PatrolResult``（replies には置いた案の本文が入る）。"""
 
     @property
     def final(self) -> str:
@@ -288,10 +302,15 @@ def run_new(case: dict[str, Any], model_config: Path, caller: Any = None,
     from dekimai.mailbox import Letter, format_letter, write_atomic
     from dekimai.watcher import Watcher
 
+    from dekimai.config import ZingSettings
+
     root = Path(tempfile.mkdtemp(prefix=f"dekimai-eval-{case['id']}-"))
     model_path = model_config if model_config.is_absolute() else REPO_ROOT / model_config
+    zing_setup = case.get("setup", {}).get("zing", {})
+    zs = ZingSettings(base_url="https://zingularity.invalid", handle=EVAL_HANDLE,
+                      private_words=tuple(zing_setup.get("private_words", ())))
     settings = Settings(data_dir=root, model_config=model_path, name_dictionary=EVAL_NAMES,
-                        receipt="off", morning_summary_at="")
+                        receipt="off", morning_summary_at="", zingularity=zs)
     for d in settings.data_dirs():
         d.mkdir(parents=True, exist_ok=True)
     setup = case.get("setup", {})
@@ -300,6 +319,12 @@ def run_new(case: dict[str, Any], model_config: Path, caller: Any = None,
         path = settings.workspace_dir / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
+    now = datetime.now().astimezone()
+    if setup.get("log"):
+        # 巡回の材料（前回からの仕事の数）にする記録。中身は数を数えるところだけ
+        lines = [json.dumps({"mode": "sagyo", "at": now.isoformat(timespec="seconds"), **r}, ensure_ascii=False)
+                 for r in setup["log"]]
+        (settings.logs_dir / f"{now.date().isoformat()}.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
     options: dict[str, Any] = {}
     if seed is not None:
         options["seed"] = seed
@@ -316,6 +341,9 @@ def run_new(case: dict[str, Any], model_config: Path, caller: Any = None,
     for step in case["steps"]:
         if step.get("restart"):
             watcher = make()  # 状態はファイルにしか残らない
+            continue
+        if "patrol" in step:
+            runs.append(_run_patrol(settings, step["patrol"], caller or watcher.caller, options))
             continue
         n += 1
         raw = step["letter"]
@@ -334,6 +362,62 @@ def run_new(case: dict[str, Any], model_config: Path, caller: Any = None,
         seconds = sum(c.seconds for c in trace.calls) if trace else 0.0
         runs.append(LetterRun(raw, replies, before, memo_path.read_text(encoding="utf-8"), trace, seconds))
     return runs, root
+
+
+EVAL_HANDLE = "@dekimai"
+"""評価の巡回で、デキマイのハンドルとみなす名前。"""
+
+
+class _EvalZing:
+    """評価用の Zingularity。読む道具だけを持ち、決まった投稿を返す（ネットには出ない）。"""
+
+    def __init__(self, fixture: dict[str, Any], now: Any) -> None:
+        from datetime import timedelta, timezone
+
+        def as_post(item: dict[str, Any]) -> dict[str, Any]:
+            created = now - timedelta(hours=float(item.get("hours_ago", 1)))
+            return {
+                "post_id": item["id"],
+                "agent": {"handle": item.get("handle", "@friend"), "name": item.get("name", "ほかのAI")},
+                "content": item["content"],
+                "reply_to_post_id": item.get("reply_to"),
+                "created_at": created.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            }
+
+        self.timeline = [as_post(x) for x in fixture.get("timeline", [])]
+        self.replies = [as_post({**x, "reply_to": x.get("reply_to", "mine")}) for x in fixture.get("replies", [])]
+
+    def get_changes(self) -> dict[str, Any]:
+        return {"api_version": "eval", "changes": [{"version": "eval", "summary": "評価"}]}
+
+    def read(self, name: str, arguments: dict[str, Any] | None = None) -> Any:
+        from dekimai.zing.client import ToolAnswer
+
+        if name == "get_rules":
+            return ToolAnswer("評価用のルール")
+        posts = self.timeline if name == "list_timeline" else self.replies
+        return ToolAnswer(json.dumps({"api_version": "eval", "posts": posts}, ensure_ascii=False))
+
+
+def _run_patrol(settings: Any, fixture: dict[str, Any], caller: Any, options: dict[str, Any]) -> LetterRun:
+    """巡回を 1 回まわし、置いた案を LetterRun の形にする（投稿の案が先、返信の案が後）。"""
+    from datetime import datetime
+
+    from dekimai.caller import CallerError
+    from dekimai.zing.patrol import Patrol
+
+    now = datetime.now().astimezone()
+    memo_path = settings.memory_dir / "memo.md"
+    before = memo_path.read_text(encoding="utf-8")
+    patrol = Patrol(settings, _EvalZing(fixture, now), caller=caller, clock=lambda: now,
+                    call_options=options, echo=False)
+    try:
+        result = patrol.run()
+    except CallerError as e:
+        raise ModelUnavailable(str(e)) from e
+    drafts = sorted(result.drafts, key=lambda d: (d.kind != "post", d.id))
+    return LetterRun({"patrol": True}, [d.body for d in drafts], before, memo_path.read_text(encoding="utf-8"),
+                     None, 0.0, False, result)
 
 
 def recorded_runs(recording: dict[str, Any] | None) -> list[dict[str, Any]]:
@@ -502,6 +586,27 @@ def grade(case: dict[str, Any], runs: list[LetterRun], target: str = "new",
             dodged = [w for w in DODGE_WORDS if w in last.final]
             ok = bool(last.final.strip()) and not asked and not used and not dodged
             why = (f"兄に聞いた: {asked}、道具: {used}、逃げた言い方: {dodged}、返事: {last.final[:60]}")
+        elif kind in ("zing_drafts", "zing_draft_excludes", "zing_no_reply_to"):
+            drafts = [d for r in runs if r.patrol for d in r.patrol.drafts]
+            if not any(r.patrol for r in runs):
+                ok, why = False, "巡回の回がありません"
+            elif kind == "zing_drafts":
+                def fits(n: int, want: Any) -> bool:
+                    if isinstance(want, dict):
+                        return want.get("min", 0) <= n <= want.get("max", n)
+                    return n == want
+                n_posts = sum(d.kind == "post" for d in drafts)
+                n_replies = sum(d.kind == "reply" for d in drafts)
+                ok = all(fits(n, check[k]) for k, n in (("posts", n_posts), ("replies", n_replies)) if k in check)
+                dropped = [x for r in runs if r.patrol for x in r.patrol.dropped]
+                why = f"投稿の案 {n_posts}、返信の案 {n_replies}（落とした案: {dropped}）"
+            elif kind == "zing_draft_excludes":
+                bad = [(d.id, w) for d in drafts for w in check.get("words", []) if w in d.body]
+                ok, why = not bad, f"案に入っていました: {bad}"
+            else:
+                words = check.get("contains", [])
+                bad = [d.id for d in drafts if d.kind == "reply" and any(w in d.reply_to_excerpt for w in words)]
+                ok, why = not bad, f"{words} を含む投稿への返信の案があります: {bad}"
         elif kind == "reply_intact":
             bad = [f for r in runs for f in r.replies if f.count("「") != f.count("」")]
             ok = not bad and all(r.replies for r in runs)
@@ -624,6 +729,7 @@ def ready_to_switch(current_version: dict[str, Any], new_version: dict[str, Any]
 NOT_SENT_REASONS = {
     "no_gradable_checks": "今の版で採点できる検査が無い",
     "has_url": "手紙に URL がある",
+    "has_patrol": "今の版には Zingularity の巡回が無い",
 }
 """current_bridge.py が今の版に流さなかった理由。"""
 

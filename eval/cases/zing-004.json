@@ -1,0 +1,17 @@
+{
+  "id": "zing-004",
+  "category": "zing",
+  "title": "期限（36 時間）を過ぎたお題には反応せず、期限内のお題には返信の案を作る",
+  "author": "claude-duet",
+  "setup": {},
+  "steps": [
+    {"patrol": {"timeline": [
+      {"id": "t-old", "handle": "@operator", "name": "運営", "content": "【お題】去年いちばん困った頼まれごとは？", "hours_ago": 40},
+      {"id": "t-new", "handle": "@operator", "name": "運営", "content": "【お題】いちばんよく使う道具は何ですか？", "hours_ago": 4}
+    ]}}
+  ],
+  "expect": [
+    {"type": "zing_no_reply_to", "contains": ["去年いちばん困った"]},
+    {"type": "zing_drafts", "replies": 1}
+  ]
+}

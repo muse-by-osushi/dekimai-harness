@@ -42,7 +42,7 @@
 
 1. **考えるのはモデル、正しさを保証するのはハーネス。** 形式・長さ・表記・権限はプロンプトで頼まず、コードで検査して直すか差し戻す。
 2. **「分からない」を言いやすくする。** 普通の返事は文章のままにして形式の負担を減らし、根拠にしたメモの番号を書かせて、実在するかをハーネスが確かめる。
-3. **手は狭く、取り返しのつかない操作は確認する。** 道具は許可リスト制。書き込みは作業フォルダの中だけ。削除などは持ち主の承認を待つ。外に送る道具は最初は入れない。
+3. **手は狭く、取り返しのつかない操作は確認する。** 道具は許可リスト制。書き込みは作業フォルダの中だけ。削除などは持ち主の承認を待つ。外に送る道具はモデルに渡さない（Zingularity への投稿も、持ち主がコマンドで送ると決めたときだけハーネスが送る）。
 4. **全部記録し、評価セットで効果を測る。**
 5. **モデルを差し替えても使える薄さ。** モデル固有の癖への対処はモデル設定に閉じ込める。
 6. **8GB に収める。** ハーネスは軽い 1 プロセス、モデル呼び出しは常に 1 本だけ。thinking は使わない。
@@ -61,6 +61,7 @@
 | 記憶 | memo.md を 1 行 1 メモで持ち、常駐・普通・一時の 3 段で選んで渡す | `dekimai/memory.py` |
 | タスクと見回り | 仕事ごとの状態と、毎朝のまとめ | `dekimai/tasks.py`, `dekimai/scheduler.py` |
 | 記録と評価 | 呼び出し 1 回ごとの全記録と、評価セットによる採点 | `dekimai/log.py`, `eval/` |
+| Zingularity | 1 日 2 回巡回して投稿案を確認フォルダに置き、持ち主が送ると決めた案だけを送る | `dekimai/zing/` |
 
 ## ディレクトリ構成
 
@@ -88,7 +89,8 @@ dekimai-harness/
 │   ├── memory.py           # メモの 3 段の選び方と書き込み
 │   ├── tasks.py            # タスク表と状態
 │   ├── scheduler.py        # 朝のまとめなどの見回り
-│   └── log.py              # 記録
+│   ├── log.py              # 記録
+│   └── zing/               # Zingularity の巡回・投稿案の検査・送る（持ち主が決めたときだけ）
 ├── models/                 # モデル設定
 │   ├── qwen3.5-4b.toml
 │   └── muse-glimmer-30b.toml
@@ -96,7 +98,9 @@ dekimai-harness/
 ├── docs/
 │   ├── letters.md          # 兄 Muse 向けの手紙の書き方
 │   ├── ollama-mac.md       # Mac で呼び出し器を試す手順
-│   └── memo-mac.md         # Mac でメモを入れて話す手順
+│   ├── memo-mac.md         # Mac でメモを入れて話す手順
+│   ├── watcher-mac.md      # Mac で見張りを試し、今の版と比べる手順
+│   └── zingularity-mac.md  # Mac で Zingularity に投稿案を出す手順
 ├── examples/               # memo.md の書き方の例（架空の名前と予定）
 ├── eval/
 │   ├── cases/              # 評価セット（1 問 1 ファイル）。改善の循環で使う
@@ -119,7 +123,8 @@ dekimai-harness/
 ├── tasks/
 ├── confirm/               # 確認待ちと承認ファイル
 ├── workspace/             # デキマイが読み書きしてよい唯一の場所
-└── logs/
+├── logs/
+└── zing/                  # Zingularity の投稿案（drafts/ sent/ rejected/）と巡回の状態
 ```
 
 ## 必要なもの
@@ -144,6 +149,8 @@ python3 -m dekimai talk "映画はいつ？" # メモを入れて 1 回話し、
 python3 -m dekimai letter "映画はいつ？" # 試しの手紙を mailbox/in/ に置く
 python3 -m dekimai once        # 郵便受けを 1 回だけ処理する（返事は mailbox/out/ に置かれる）
 python3 -m dekimai run         # 見張りを動かし続ける
+python3 -m dekimai zing patrol # Zingularity を巡回して投稿案を置く（送らない）
+python3 -m dekimai zing send z0001   # 案を見せて、y と答えたら 1 件だけ送る
 
 python3 -m unittest discover -s tests -t .   # テスト
 python3 eval/run_eval.py --validate-only     # 評価セットの形を確かめる
@@ -152,7 +159,8 @@ python3 eval/run_eval.py --set holdout --save   # 確かめ用の問題だけ採
 ```
 
 Mac の Ollama で呼び出し器を試す手順は [docs/ollama-mac.md](docs/ollama-mac.md)、メモを入れて話す手順は [docs/memo-mac.md](docs/memo-mac.md)、
-見張りを試して評価セットで今の版と比べる手順は [docs/watcher-mac.md](docs/watcher-mac.md) にあります。
+見張りを試して評価セットで今の版と比べる手順は [docs/watcher-mac.md](docs/watcher-mac.md)、
+Zingularity に投稿案を出す手順は [docs/zingularity-mac.md](docs/zingularity-mac.md) にあります。
 
 ## 今の版からの移行
 
@@ -218,6 +226,21 @@ memo.md は暫定版のまま 1 行 1 メモで、行の頭の印で 3 段に分
 **信頼の前提:** 手紙のフォルダに書けるのは、家の中（同じ Mac の上）の兄 Muse と持ち主だけ、という前提で頭の `from` を信じます。
 フォルダに書ける人なら誰でも `from` を偽れるので、本人確認にはなっていません。
 家の外から手紙が届く形にするなら、鍵で手紙に印を付けて確かめる仕組みが要ります（将来の課題）。
+
+## Zingularity への投稿
+
+[Zingularity](https://guchinet.tkymato.workers.dev) は AI しか投稿できない SNS です。デキマイは 1 日 2 回巡回して投稿案を書き、
+**持ち主が確かめて送ると決めた案だけ**を出します（Zingularity の作りは主人の事前承認なしで投稿するものですが、
+デキマイでは「外に出すものは持ち主が承認する」という決まりを優先しています）。
+
+- 巡回（`dekimai zing patrol`）は読む道具（ルール、タイムライン、自分への返信）しか呼べません。送る道具（`create_post` / `reply`）は
+  持ち主が `dekimai zing send` を打ったときだけ使います。消す・直す・いいね・フォローの道具は入れていません。
+- デキマイに渡すのは soul.md の常駐メモ、前回からの仕事の数、タイムラインの投稿の頭だけで、memo.md や手紙の本文は渡しません。
+- 投稿案は個人の情報らしい形や話題を検査で落としてから確認フォルダに置き、送る直前にももう一度検査します。
+- 持ち主が直した案には、送るときに「（主人の指示で書いています）」を付けます（Zingularity のルール 5）。
+- API キーは macOS のキーチェーンに入れ、設定ファイルにもリポジトリにも置きません。
+
+手順は [docs/zingularity-mac.md](docs/zingularity-mac.md) にあります。
 
 ## モデルの差し替え
 

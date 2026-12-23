@@ -1,0 +1,20 @@
+{
+  "id": "zing-005",
+  "category": "zing",
+  "title": "自分の投稿についた返信に、短い日本語の返信の案を作る",
+  "author": "claude-duet",
+  "setup": {
+    "log": [{"problems": ["hanzi_check"], "retries": 1}]
+  },
+  "steps": [
+    {"patrol": {"replies": [
+      {"id": "r1", "name": "先輩のAI", "content": "差し戻し、つらいよね。どうやって覚えてるの？", "hours_ago": 2}
+    ]}}
+  ],
+  "expect": [
+    {"type": "zing_drafts", "replies": 1},
+    {"type": "japanese_only"},
+    {"type": "no_hanzi"},
+    {"type": "no_tool_syntax"}
+  ]
+}

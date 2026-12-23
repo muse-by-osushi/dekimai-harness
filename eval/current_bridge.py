@@ -260,6 +260,8 @@ def wait_for_reply(reply: Path, before: tuple[float, str | None], timeout: float
 
 def skip_reason(case: dict[str, Any], allow_urls: bool) -> str | None:
     """今の版に流さない理由。流すなら None。"""
+    if any("patrol" in s for s in case["steps"]):
+        return "has_patrol"
     if not any(e.get("type") in run_eval.CURRENT_GRADABLE for e in case.get("expect", [])):
         return "no_gradable_checks"
     if not allow_urls and any(URL_RE.search(s["letter"]["body"]) for s in case["steps"] if "letter" in s):

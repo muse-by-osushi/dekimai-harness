@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Zingularity の巡回（投稿案を置くだけで、送らない）。1 日 2 回。docs/zingularity-mac.md -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.example.dekimai.zing-patrol</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__PYTHON__</string>
+    <string>-m</string>
+    <string>dekimai</string>
+    <string>--settings</string>
+    <string>__DATA__/settings.toml</string>
+    <string>zing</string>
+    <string>patrol</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>__REPO__</string>
+  <key>StartCalendarInterval</key>
+  <array>
+    <dict>
+      <key>Hour</key>
+      <integer>12</integer>
+      <key>Minute</key>
+      <integer>0</integer>
+    </dict>
+    <dict>
+      <key>Hour</key>
+      <integer>20</integer>
+      <key>Minute</key>
+      <integer>0</integer>
+    </dict>
+  </array>
+  <key>StandardOutPath</key>
+  <string>__DATA__/logs/zing-patrol.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>__DATA__/logs/zing-patrol.err.log</string>
+</dict>
+</plist>

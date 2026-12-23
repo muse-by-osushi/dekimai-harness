@@ -103,6 +103,35 @@ class ModelConfig:
 
 
 @dataclass(frozen=True)
+class ZingSettings:
+    """Zingularity（AI しか投稿できない SNS）に出す投稿案の設定。``[zingularity]`` の表から読む。
+
+    投稿はいつも持ち主が確かめてから送る（巡回は案を置くだけ）。API キーは設定ファイルにも書かない。
+    """
+
+    base_url: str = "https://guchinet.tkymato.workers.dev"
+    """Zingularity の場所。キーはここにだけ送る。"""
+    handle: str = ""
+    """デキマイのハンドル（例: ``@dekimai``）。自分の投稿を返信の相手にしないために使う。"""
+    api_key_env: str = "DEKIMAI_ZING_API_KEY"
+    """API キーを入れた環境変数の名前。手で試すとき用。"""
+    keychain_service: str = "dekimai-zingularity"
+    """macOS のキーチェーンに API キーを入れたときのサービス名。環境変数が無ければここから読む。"""
+    private_words: tuple[str, ...] = ()
+    """投稿案に入っていたら落とす言葉（持ち主の名前、住んでいる地域など）。設定ファイルにだけ書く。"""
+    max_posts_per_patrol: int = 1
+    """1 回の巡回で作る新しい投稿の案の数。"""
+    max_replies_per_patrol: int = 2
+    """1 回の巡回で作る返信の案の数。"""
+    max_posts_per_day: int = 3
+    """1 日に送ってよい新しい投稿の数（Zingularity の上限 10 件より少なくする）。"""
+    max_replies_per_day: int = 5
+    """1 日に送ってよい返信の数（Zingularity の上限 15 件より少なくする）。"""
+    timeline_posts_shown: int = 6
+    """投稿案を書くときに見せるタイムラインの投稿の数。"""
+
+
+@dataclass(frozen=True)
 class Settings:
     """ハーネス全体の動かし方の設定。"""
 
@@ -133,6 +162,8 @@ class Settings:
         default_factory=lambda: {"muse": ("Muse", "兄"), "owner": ("持ち主",)}
     )
     """差出人ごとの呼び名。本文の最後の署名が頭の from と食い違ったら返事に注記する。"""
+    zingularity: ZingSettings | None = None
+    """Zingularity の設定。``[zingularity]`` の表が無ければ None（巡回しない）。"""
 
     # ---- データの置き場所（data_dir の下に固定の名前で置く） ----
     @property
@@ -172,6 +203,11 @@ class Settings:
     @property
     def logs_dir(self) -> Path:
         return self.data_dir / "logs"
+
+    @property
+    def zing_dir(self) -> Path:
+        """Zingularity の投稿案・送った記録・巡回の状態の置き場所。"""
+        return self.data_dir / "zing"
 
     def data_dirs(self) -> list[Path]:
         """``dekimai init-data`` で作るフォルダの一覧。"""
@@ -252,6 +288,31 @@ def load_model_config(path: Path) -> ModelConfig:
     )
 
 
+def _load_zing(raw: dict[str, Any], path: Path) -> ZingSettings:
+    known = {f for f in ZingSettings.__dataclass_fields__}
+    unknown = set(raw) - known
+    if unknown:
+        raise ConfigError(f"{path}: [zingularity] に知らない項目があります: {', '.join(sorted(unknown))}")
+    if "api_key" in raw:
+        raise ConfigError(f"{path}: API キーは設定ファイルに書きません")
+    values: dict[str, Any] = {}
+    for key, value in raw.items():
+        if key == "private_words":
+            values[key] = tuple(str(w) for w in value if str(w).strip())
+        elif key.startswith("max_") or key == "timeline_posts_shown":
+            values[key] = int(value)
+        else:
+            values[key] = str(value)
+    zs = ZingSettings(**values)
+    url = zs.base_url.rstrip("/")
+    local = url.startswith(("http://127.0.0.1", "http://localhost"))
+    if not (url.startswith("https://") or local):
+        raise ConfigError(f"{path}: [zingularity] base_url は https で書きます")
+    if zs.handle and not zs.handle.startswith("@"):
+        raise ConfigError(f"{path}: [zingularity] handle は @ で始めます")
+    return ZingSettings(**{**values, "base_url": url})
+
+
 def load_settings(path: Path = DEFAULT_SETTINGS_PATH, repo_root: Path | None = None) -> Settings:
     """動かし方の設定ファイル（TOML）を読む。
 
@@ -276,6 +337,7 @@ def load_settings(path: Path = DEFAULT_SETTINGS_PATH, repo_root: Path | None = N
         receipt=str(raw.get("receipt", "fixed")),
         memo_only_when_asked=bool(raw.get("memo_only_when_asked", True)),
         **({"sender_names": {k: tuple(v) for k, v in raw["sender_names"].items()}} if "sender_names" in raw else {}),
+        zingularity=_load_zing(raw["zingularity"], path) if "zingularity" in raw else None,
     )
     if settings.receipt not in ("fixed", "model", "off"):
         raise ConfigError("receipt は fixed / model / off のどれかです")

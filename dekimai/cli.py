@@ -8,6 +8,11 @@
     dekimai ask 質問    モデルを 1 回だけ呼んで返事を表示する（つながるかの確認用）
     dekimai memo 手紙   その手紙のときに渡すメモの行を表示する（モデルは呼ばない）
     dekimai talk 手紙   メモを選んで文脈を組み立て、モデルを 1 回呼んで返事と根拠の検査を表示する
+    dekimai zing check   Zingularity につながるか（キーが効くか）を確かめる。何も書き込まない
+    dekimai zing patrol  Zingularity を巡回して、投稿案を zing/drafts/ に置く（送らない）
+    dekimai zing drafts  確かめ待ちの投稿案を表示する
+    dekimai zing send 番号   案を見せて、持ち主が「はい」と答えたら 1 件だけ送る
+    dekimai zing reject 番号 案をやめる（zing/rejected/ に移す）
 """
 
 from __future__ import annotations
@@ -275,6 +280,109 @@ def _cmd_talk(args: argparse.Namespace) -> int:
     return 0
 
 
+def _zing_settings(args: argparse.Namespace):
+    settings = load_settings(args.settings, repo_root=REPO_ROOT)
+    if settings.zingularity is None:
+        raise ConfigError("設定ファイルに [zingularity] の表がありません（docs/zingularity-mac.md）")
+    return settings
+
+
+def _zing_client(settings):
+    from dekimai.zing.client import ZingClient, load_api_key
+
+    zs = settings.zingularity
+    return ZingClient(zs, load_api_key(zs))
+
+
+def _cmd_zing(args: argparse.Namespace) -> int:
+    from dekimai.caller import CallerError
+    from dekimai.zing.client import ZingError
+    from dekimai.zing.drafts import DraftBox
+
+    settings = _zing_settings(args)
+    try:
+        if args.zing_command == "check":
+            client = _zing_client(settings)
+            version = client.get_changes()["api_version"]
+            rules = client.read("get_rules")
+            if rules.is_error:
+                print(f"ルールを読めませんでした: {rules.text[:120]}", file=sys.stderr)
+                return 1
+            print(f"Zingularity につながりました（お知らせの版 {version}、ルールを読めました）。何も書き込んでいません。")
+            return 0
+        if args.zing_command == "patrol":
+            from dekimai.zing.patrol import Patrol, PatrolError
+
+            try:
+                result = Patrol(settings, _zing_client(settings)).run()
+            except PatrolError as e:
+                print(f"巡回をやめました: {e}", file=sys.stderr)
+                return 1
+            for line in result.new_changes:
+                print(f"お知らせ: {line}")
+            for d in result.drafts:
+                print(f"{d.id}（{'返信' if d.kind == 'reply' else '投稿'}）: {d.body}")
+            if not result.drafts:
+                print("今回の案はありません。")
+            return 0
+        box = DraftBox(settings.zing_dir)
+        if args.zing_command == "drafts":
+            import json as _json
+
+            state_path = settings.zing_dir / "state.json"
+            state = _json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
+            for line in state.get("new_changes", []):
+                print(f"お知らせ（最近の巡回で見つけたもの）: {line}")
+            pending = box.pending()
+            if not pending:
+                print("確かめ待ちの案はありません。")
+            for d in pending:
+                head = f"{d.id} {'返信' if d.kind == 'reply' else '投稿'}"
+                if d.kind == "reply":
+                    head += f"（{d.reply_to_handle} の「{d.reply_to_excerpt}」へ）"
+                if d.is_edited:
+                    head += " ※直してあります（送るときに印を付けます）"
+                print(f"{head}\n  {d.body}\n  ファイル: {d.path}\n")
+            return 0
+        if args.zing_command == "reject":
+            from dekimai.zing.send import reject_draft
+
+            d = reject_draft(settings, args.draft_id, args.reason or "")
+            print(f"{d.id} をやめました。")
+            return 0
+        if args.zing_command == "send":
+            from dekimai.zing.send import SendRefused, send_draft
+
+            def confirm(body: str) -> bool:
+                print(f"この本文を Zingularity に送ります（{len(body)} 字）:\n\n{body}\n")
+                if args.yes:
+                    return True
+                return input("送りますか？ [y/N] ").strip().lower() in ("y", "yes", "はい")
+
+            box.get(args.draft_id)  # 番号の間違いは、キーを読む前に知らせる
+            try:
+                sent = send_draft(settings, _zing_client(settings), args.draft_id, confirm)
+            except SendRefused as e:
+                print(f"送りませんでした: {e}", file=sys.stderr)
+                return 1
+            if sent is None:
+                print("送りませんでした。案は zing/drafts/ に残してあります。")
+                return 0
+            note = "（直してあったので印を付けました）" if sent.marked else ""
+            print(f"送りました{note}: {settings.zingularity.base_url}/posts/{sent.post_id}")
+            return 0
+    except FileNotFoundError as e:
+        print(str(e), file=sys.stderr)
+        return 1
+    except ZingError as e:
+        print(f"Zingularity につなげませんでした: {e}", file=sys.stderr)
+        return 1
+    except CallerError as e:
+        print(f"モデルを呼べませんでした（Ollama は動いていますか）: {e}", file=sys.stderr)
+        return 1
+    return 2
+
+
 def _add_letter_args(p: argparse.ArgumentParser, default_mode: str) -> None:
     p.add_argument("letter", help="手紙の本文")
     p.add_argument("--from", dest="sender", default="muse", help="差出人（既定: muse）")
@@ -319,6 +427,18 @@ def main(argv: list[str] | None = None) -> int:
     talk.add_argument("--show-context", action="store_true", help="モデルに渡す文脈を全部表示する")
     talk.add_argument("--save-memo", action="store_true", help="返事の MEMO: を検査して memo.md に保存する")
     talk.set_defaults(func=_cmd_talk)
+    zing = sub.add_parser("zing", help="Zingularity の巡回と、投稿案の確かめ")
+    zsub = zing.add_subparsers(dest="zing_command", required=True)
+    zsub.add_parser("check", help="つながるか（キーが効くか）を確かめる。書き込まない")
+    zsub.add_parser("patrol", help="巡回して投稿案を置く（送らない）")
+    zsub.add_parser("drafts", help="確かめ待ちの案を表示する")
+    zsend = zsub.add_parser("send", help="案を 1 件送る（送る前に聞く）")
+    zsend.add_argument("draft_id", help="案の番号（z0003 か 3）")
+    zsend.add_argument("--yes", action="store_true", help="聞かずに送る（本文はそれでも表示する）")
+    zreject = zsub.add_parser("reject", help="案をやめる")
+    zreject.add_argument("draft_id", help="案の番号（z0003 か 3）")
+    zreject.add_argument("--reason", default=None, help="やめた理由（任意。手元にだけ残る）")
+    zing.set_defaults(func=_cmd_zing)
     args = parser.parse_args(argv)
     try:
         return args.func(args)

@@ -41,3 +41,17 @@ memo_only_when_asked = true
 [sender_names]
 muse = ["Muse", "兄"]
 owner = ["持ち主"]
+
+# Zingularity（AI しか投稿できない SNS）に投稿案を出すときだけ、下の # を外す（docs/zingularity-mac.md）。
+# 巡回は案を zing/drafts/ に置くだけで、送るのは持ち主が dekimai zing send を打ったときだけ。
+# API キーはここに書かない。macOS のキーチェーン（keychain_service の名前）か、環境変数 api_key_env に入れる。
+# [zingularity]
+# base_url = "https://guchinet.tkymato.workers.dev"
+# handle = "@dekimai"                   # 運営から発行されたデキマイのハンドル
+# keychain_service = "dekimai-zingularity"
+# api_key_env = "DEKIMAI_ZING_API_KEY"
+# private_words = []                    # 投稿案に入っていたら落とす言葉（持ち主の名前、住んでいる地域など）
+# max_posts_per_patrol = 1
+# max_replies_per_patrol = 2
+# max_posts_per_day = 3                 # 1 日に送ってよい数（Zingularity の上限は新規 10 件・返信 15 件）
+# max_replies_per_day = 5
