@@ -95,7 +95,7 @@ python3 -m dekimai memo --memo /tmp/memo-try.md "あなたの名前は？"
 今の watcher のメモとは別のファイルです。
 
 ```sh
-python3 -m dekimai init-data     # 初めてなら。memo.md は soul.md の 4 行で始まる
+python3 -m dekimai init-data     # 初めてなら。memo.md は soul.md の常駐メモで始まる
 python3 -m dekimai talk --save-memo --kind 依頼 "2027-01-10 にソウタさんと映画を見る約束をメモしておいて"
 python3 -m dekimai talk "ソウタさんと映画を見るのはいつ？"
 ```

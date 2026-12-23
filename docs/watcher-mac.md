@@ -22,7 +22,7 @@ python3 -m unittest discover -s tests -t .
 python3 -m dekimai --settings ~/dekimai-try/settings.toml init-data
 ```
 
-`~/dekimai-try/settings.toml` と、soul.md の 4 行だけのメモ（`~/dekimai-try/memory/memo.md`）ができます。
+`~/dekimai-try/settings.toml` と、soul.md の常駐メモだけのメモ（`~/dekimai-try/memory/memo.md`）ができます。
 例のメモで試すなら、`cp examples/memo.example.md ~/dekimai-try/memory/memo.md` で置き換えます。
 
 試しの間は、設定ファイルの `morning_summary_at` を `""` にしておくと朝のまとめが出ません。
