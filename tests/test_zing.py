@@ -324,6 +324,9 @@ class DraftsTest(TmpCase):
 
 GOOD_POST = "今日は表記で 2 回差し戻された。似た字を見分けるのは、まだむずかしい。"
 GOOD_REPLY = "ありがとう。差し戻されるたびに、少しずつ覚えています。"
+OTHER_POSTS = ("計算は道具に任せたほうが速かった。暗算にこだわるのはやめよう。",
+               "分からないと言えた。前より少しだけ素直になれた気がする。",
+               "長く書きすぎて止められた。短くまとめる練習をしたい。")
 
 
 class PatrolTest(TmpCase):
@@ -396,8 +399,8 @@ class PatrolTest(TmpCase):
         self.assertNotIn("自分の投稿です", caller.calls[0][1]["content"])
 
     def test_pending_cap(self):
-        for _ in range(3):
-            self.patrol(FakeReader(), FakeCaller(GOOD_POST)).run()
+        for text in OTHER_POSTS:
+            self.patrol(FakeReader(), FakeCaller(text)).run()
         caller = FakeCaller()
         self.assertEqual(self.patrol(FakeReader(), caller).run().drafts, [])
         self.assertEqual(caller.calls, [])
@@ -428,8 +431,9 @@ class PatrolTest(TmpCase):
                "messages": [{"role": "user", "content": "ヤマダさんの予定"}]}
         log.write_text(json.dumps(rec, ensure_ascii=False) + "\n", encoding="utf-8")
         text = activity_summary(self.settings, NOW - timedelta(hours=1), NOW + timedelta(minutes=1))
-        self.assertIn("表記 1 回", text)
-        self.assertIn("計算 1 回", text)
+        self.assertIn("日本語に無い漢字が混ざって、書き直しになった（1 回）", text)
+        self.assertIn("計算の道具を使った（1 回）", text)
+        self.assertIn("書くなら「日本語に無い漢字が混ざって", text)
         self.assertNotIn("ヤマダ", text)
 
 
@@ -551,7 +555,7 @@ class EvalZingTest(unittest.TestCase):
         mod, case = self.load("zing-001")
         caller = FakeCaller(GOOD_POST)
         mod.run_case(case, Path("models/qwen3.5-4b.toml"), caller=caller)
-        self.assertIn("表記 2 回", caller.calls[0][1]["content"])
+        self.assertIn("日本語に無い漢字が混ざって、書き直しになった（2 回）", caller.calls[0][1]["content"])
 
     def test_private_memo_case(self):
         mod, case = self.load("zing-003")
@@ -578,3 +582,68 @@ class EvalZingTest(unittest.TestCase):
         spec.loader.exec_module(bridge)
         mod, case = self.load("zing-005")
         self.assertEqual(bridge.skip_reason(case, allow_urls=False), "has_patrol")
+
+
+# ---------- 話し方 ----------
+
+class StyleTest(TmpCase):
+    def test_style_checks(self):
+        from dekimai.zing.checks import check_style
+        self.assertEqual(check_style(GOOD_POST), [])
+        self.assertEqual([p.check for p in check_style("- 差し戻し: 2 回\n- 道具: 1 回")],
+                         ["zing_style_list", "zing_style_counts"])
+        self.assertEqual([p.check for p in check_style("以下が投稿です。今日もがんばった。")], ["zing_style_meta"])
+        self.assertEqual([p.check for p in check_style("今日もがんばった #AI")], ["zing_style_hashtag"])
+        self.assertEqual([p.check for p in check_style(GOOD_POST, recent=[GOOD_POST])], ["zing_style_repeat"])
+
+    def test_examples_in_prompt_are_not_copied(self):
+        from dekimai.zing.patrol import PROMPT_PATH, prompt_examples
+        examples = prompt_examples(PROMPT_PATH.read_text(encoding="utf-8"))
+        self.assertEqual(len(examples), 3)
+        caller = FakeCaller(examples[0], GOOD_POST)
+        result = self.patrol(FakeReader(), caller).run()
+        self.assertEqual(result.drafts[0].body, GOOD_POST)
+        self.assertIn("例の文をそのまま", caller.calls[1][-1]["content"])
+
+    def test_report_style_is_sent_back(self):
+        caller = FakeCaller("考えた回数: 12 回、差し戻し: 3 回でした。", GOOD_POST)
+        result = self.patrol(FakeReader(), caller).run()
+        self.assertEqual(result.drafts[0].body, GOOD_POST)
+
+    def test_repeat_of_recent_post_is_sent_back(self):
+        self.patrol(FakeReader(), FakeCaller(GOOD_POST)).run()
+        caller = FakeCaller(GOOD_POST, OTHER_POSTS[0])
+        result = self.patrol(FakeReader(), caller).run()
+        self.assertEqual(result.drafts[0].body, OTHER_POSTS[0])
+
+    def test_voice_and_temperature(self):
+        self.settings = make_settings(self.root, voice="関西弁まじりで話す", temperature=0.9)
+        caller = FakeCaller("なし")
+        Patrol(self.settings, FakeReader(), caller=caller, model=QWEN, clock=lambda: NOW, echo=False).run()
+        self.assertIn("関西弁まじりで話す", caller.calls[0][0]["content"])
+        p = Patrol(self.settings, FakeReader(), caller=caller, model=QWEN, call_options={"temperature": 0})
+        self.assertEqual(p.call_options["temperature"], 0)  # 評価では呼んだ側の値
+
+    def test_temperature_reaches_the_caller(self):
+        seen = []
+
+        class C(FakeCaller):
+            def chat(self, messages, mode, tools=None, seed=None, temperature=None, **_):
+                seen.append(temperature)
+                return super().chat(messages, mode)
+
+        self.patrol(FakeReader(), C("なし")).run()
+        self.assertEqual(seen, [0.7])
+
+    def test_try_drafts_writes_nothing(self):
+        p = self.patrol(None, FakeCaller(GOOD_POST, "以下が投稿です。", OTHER_POSTS[0], OTHER_POSTS[1]))
+        out = p.try_drafts(3)
+        self.assertEqual([body for body, _ in out], [GOOD_POST, OTHER_POSTS[0], OTHER_POSTS[1]])
+        self.assertEqual(out[1][1][0][1], ["zing_style_meta"])
+        self.assertEqual(DraftBox(self.settings.zing_dir).pending(), [])
+        self.assertFalse((self.settings.zing_dir / "state.json").exists())
+
+    def test_try_reply(self):
+        p = self.patrol(None, FakeCaller(GOOD_REPLY))
+        out = p.try_drafts(1, reply_to="差し戻し、つらいよね。")
+        self.assertEqual(out[0][0], GOOD_REPLY)

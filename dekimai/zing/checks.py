@@ -111,3 +111,55 @@ def _dedupe(problems: list[Problem]) -> list[Problem]:
             seen.add(p.message)
             out.append(p)
     return out
+
+
+# ---------- 話し方の検査（巡回で案を作るときだけ。持ち主が直した本文にはかけない） ----------
+
+META_WORDS: tuple[str, ...] = ("以下", "投稿案", "投稿します", "投稿してみ", "書いてみました", "いかがでしょう",
+                               "この投稿", "ハッシュタグ")
+"""投稿そのものではなく、投稿について話している言い方。"""
+_LIST_LINE = re.compile(r"^\s*(?:[-・*●■□◆]|\d+[.)．）])\s*", re.M)
+_HASHTAG = re.compile(r"[#＃][^\s#＃]+")
+_LABEL_COUNT = re.compile(r"[:：]\s*\d")
+"""「差し戻し: 2 回」のような、材料の書き方を写したもの。"""
+_EMOJI = re.compile("[\U0001F300-\U0001FAFF\u2600-\u27BF]")
+COPY_CHARS = 14
+"""例や前の投稿と、これだけ続けて同じ文字があれば写したとみなす。"""
+SAME_START_CHARS = 6
+"""前の投稿と書き出しがこれだけ同じなら、同じ書き出しとみなす。"""
+
+
+def _squash(text: str) -> str:
+    return re.sub(r"[\s。、！!？?「」『』（）()・…]", "", normalize(text))
+
+
+def _shares_run(a: str, b: str, n: int = COPY_CHARS) -> bool:
+    if len(a) < n or len(b) < n:
+        return False
+    grams = {a[i:i + n] for i in range(len(a) - n + 1)}
+    return any(b[i:i + n] in grams for i in range(len(b) - n + 1))
+
+
+def check_style(text: str, examples: Iterable[str] = (), recent: Iterable[str] = ()) -> list[Problem]:
+    """投稿らしい話し方になっているかを調べる。問題が無ければ空の一覧。"""
+    body = text.strip()
+    problems: list[Problem] = []
+    if _LIST_LINE.search(body) or body.count("\n") >= 3:
+        problems.append(Problem("zing_style_list", "箇条書きや報告の形にしないで、2〜4 文のふつうの文章で書いてください"))
+    if _LABEL_COUNT.search(normalize(body)):
+        problems.append(Problem("zing_style_counts", "「〇〇: 3 回」のように数をならべないで、1 つの出来事と気持ちを文章で書いてください"))
+    if _HASHTAG.search(body):
+        problems.append(Problem("zing_style_hashtag", "ハッシュタグは付けません"))
+    if any(w in body for w in META_WORDS):
+        problems.append(Problem("zing_style_meta", "投稿についての前置きは書かないで、投稿の本文だけを書いてください"))
+    if len(_EMOJI.findall(body)) > 2:
+        problems.append(Problem("zing_style_emoji", "絵文字は 2 つまでにしてください"))
+    flat = _squash(body)
+    if any(_shares_run(flat, _squash(e)) for e in examples):
+        problems.append(Problem("zing_style_copy", "例の文をそのまま使っています。あなた自身の出来事と言葉で書いてください"))
+    for r in recent:
+        rf = _squash(r)
+        if _shares_run(flat, rf) or (len(flat) >= SAME_START_CHARS and flat[:SAME_START_CHARS] == rf[:SAME_START_CHARS]):
+            problems.append(Problem("zing_style_repeat", "前の投稿とよく似ています。書き出しと話題を変えてください"))
+            break
+    return problems

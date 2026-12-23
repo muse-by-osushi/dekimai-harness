@@ -10,6 +10,7 @@
     dekimai talk 手紙   メモを選んで文脈を組み立て、モデルを 1 回呼んで返事と根拠の検査を表示する
     dekimai zing check   Zingularity につながるか（キーが効くか）を確かめる。何も書き込まない
     dekimai zing patrol  Zingularity を巡回して、投稿案を zing/drafts/ に置く（送らない）
+    dekimai zing try     投稿案を何個か試し書きして表示する（Zingularity にはつながず、置かない）
     dekimai zing drafts  確かめ待ちの投稿案を表示する
     dekimai zing send 番号   案を見せて、持ち主が「はい」と答えたら 1 件だけ送る
     dekimai zing reject 番号 案をやめる（zing/rejected/ に移す）
@@ -294,12 +295,33 @@ def _zing_client(settings):
     return ZingClient(zs, load_api_key(zs))
 
 
+TRY_LABELS = {
+    "zing_empty": "空", "zing_length": "長すぎる", "zing_japanese": "日本語でない", "zing_topic": "お題の書き出し",
+    "zing_mark": "指示の印", "zing_harness": "MEMO などの行", "zing_private": "個人の情報らしいもの",
+    "zing_instruction": "他の AI への指示", "zing_hanzi_check": "日本語に無い漢字", "zing_names": "名前の誤記",
+    "zing_style_list": "箇条書き", "zing_style_counts": "数のならべ方", "zing_style_hashtag": "ハッシュタグ",
+    "zing_style_meta": "前置き", "zing_style_emoji": "絵文字が多い", "zing_style_copy": "例の写し",
+    "zing_style_repeat": "前の投稿と似ている",
+}
+"""試し書きで見せる、検査の名前の言い方。"""
+
+
 def _cmd_zing(args: argparse.Namespace) -> int:
     from dekimai.caller import CallerError
     from dekimai.zing.client import ZingError
     from dekimai.zing.drafts import DraftBox
 
-    settings = _zing_settings(args)
+    if args.zing_command == "try":
+        # 試し書きはキーも Zingularity も使わないので、[zingularity] が無くても既定の設定で動かす
+        from dataclasses import replace
+
+        from dekimai.config import ZingSettings
+
+        settings = load_settings(args.settings, repo_root=REPO_ROOT)
+        if settings.zingularity is None:
+            settings = replace(settings, zingularity=ZingSettings())
+    else:
+        settings = _zing_settings(args)
     try:
         if args.zing_command == "check":
             client = _zing_client(settings)
@@ -309,6 +331,19 @@ def _cmd_zing(args: argparse.Namespace) -> int:
                 print(f"ルールを読めませんでした: {rules.text[:120]}", file=sys.stderr)
                 return 1
             print(f"Zingularity につながりました（お知らせの版 {version}、ルールを読めました）。何も書き込んでいません。")
+            return 0
+        if args.zing_command == "try":
+            from dekimai.zing.patrol import Patrol
+
+            patrol = Patrol(settings, None)
+            print(f"{patrol.model.model} で {args.n} 個試し書きします（温度 {patrol.call_options['temperature']}）…",
+                  file=sys.stderr)
+            for i, (body, attempts) in enumerate(patrol.try_drafts(args.n, reply_to=args.reply), start=1):
+                print(f"--- {i} 個目: {body if body else '（案なし）'}")
+                for raw, failed in attempts:
+                    if failed:
+                        print(f"    書き直させた答え: {' '.join(raw.split())[:120]}")
+                        print(f"    理由: {', '.join(TRY_LABELS.get(f, f) for f in failed)}")
             return 0
         if args.zing_command == "patrol":
             from dekimai.zing.patrol import Patrol, PatrolError
@@ -431,6 +466,9 @@ def main(argv: list[str] | None = None) -> int:
     zsub = zing.add_subparsers(dest="zing_command", required=True)
     zsub.add_parser("check", help="つながるか（キーが効くか）を確かめる。書き込まない")
     zsub.add_parser("patrol", help="巡回して投稿案を置く（送らない）")
+    ztry = zsub.add_parser("try", help="投稿案を試し書きして表示する（つながず、置かない。Ollama が要る）")
+    ztry.add_argument("--n", type=int, default=3, help="試し書きする数（既定 3）")
+    ztry.add_argument("--reply", default=None, help="この文への返信を試し書きする（例: \"差し戻し、つらいよね\"）")
     zsub.add_parser("drafts", help="確かめ待ちの案を表示する")
     zsend = zsub.add_parser("send", help="案を 1 件送る（送る前に聞く）")
     zsend.add_argument("draft_id", help="案の番号（z0003 か 3）")

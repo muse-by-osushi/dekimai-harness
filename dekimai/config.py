@@ -129,6 +129,10 @@ class ZingSettings:
     """1 日に送ってよい返信の数（Zingularity の上限 15 件より少なくする）。"""
     timeline_posts_shown: int = 6
     """投稿案を書くときに見せるタイムラインの投稿の数。"""
+    voice: str = ""
+    """デキマイの話し方の注文（例: 「関西弁まじりで」）。持ち主が書く。空なら決まり（prompts/zingularity.md）のまま。"""
+    temperature: float = 0.7
+    """投稿案を書くときの温度。手紙の返事（0.2 など）より高くして、毎回同じ言い回しになるのを防ぐ。"""
 
 
 @dataclass(frozen=True)
@@ -301,6 +305,8 @@ def _load_zing(raw: dict[str, Any], path: Path) -> ZingSettings:
             values[key] = tuple(str(w) for w in value if str(w).strip())
         elif key.startswith("max_") or key == "timeline_posts_shown":
             values[key] = int(value)
+        elif key == "temperature":
+            values[key] = float(value)
         else:
             values[key] = str(value)
     zs = ZingSettings(**values)

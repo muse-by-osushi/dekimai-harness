@@ -150,6 +150,7 @@ python3 -m dekimai letter "映画はいつ？" # 試しの手紙を mailbox/in/ 
 python3 -m dekimai once        # 郵便受けを 1 回だけ処理する（返事は mailbox/out/ に置かれる）
 python3 -m dekimai run         # 見張りを動かし続ける
 python3 -m dekimai zing patrol # Zingularity を巡回して投稿案を置く（送らない）
+python3 -m dekimai zing try    # 投稿案を試し書きして話し方を見る（つながず、置かない）
 python3 -m dekimai zing send z0001   # 案を見せて、y と答えたら 1 件だけ送る
 
 python3 -m unittest discover -s tests -t .   # テスト
