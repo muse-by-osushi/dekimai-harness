@@ -520,6 +520,19 @@ class ToolSyntaxAndSmallTalkTest(WatcherTestBase):
                      "120000000 / 1000 を計算して", "https://example.com/a を読んで", "今日は何曜日"):
             self.assertFalse(talk(body), body)
         self.assertFalse(talk("いい天気やね", kind="依頼"))
+        # 数と計算の言葉がある確かめの言い方は、聞く言葉が無くても計算の仕事
+        for body in ("定価2400円の服が15%引きやから、2000円やね。", "40人中12人欠席って、3割やね。"):
+            self.assertFalse(talk(body), body)
+        self.assertTrue(talk("今日は効率よく働けたね。"))  # 数が無ければ雑談のまま
+
+    def test_percent_question_gets_calc_nudge(self):
+        caller = FakeCaller("およそ 40% です。", 'TOOL: {"name": "calc", "arguments": {"expression": "14/35*100"}}',
+                            "40% です。")
+        w = self.watcher(caller)
+        self.post("35人のうち14人は何パーセント？")
+        w.run_once()
+        self.assertIn("calc", caller.calls[1]["messages"][-1]["content"])  # 1 回だけ呼び方を伝えた
+        self.assertTrue(any(c["name"] == "calc" for c in w.traces[-1].tool_calls))
 
     def test_question_not_in_memo_still_says_unknown(self):
         # 雑談の扱いを足しても、メモに無いことを聞かれたら分からないと言う振る舞いは変えない

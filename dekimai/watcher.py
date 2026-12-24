@@ -105,6 +105,17 @@ def _must_use(tool: Any, body: str) -> bool:
         return asks_delete(body)
     return tool_score(tool, body) > 0
 _URL_RE = re.compile(r"https?://[^\s<>「」（）()]+")
+_DIGIT_RE = re.compile(r"[0-9０-９]")
+
+
+def needs_calc(body: str) -> bool:
+    """手紙に数があって、計算の言葉（割・%・合計など）があるか。
+
+    「15%引きやから 2000 円やね」のような確かめの言い方は、聞く言葉が無くても計算の仕事なので、
+    雑談とみなさず calc を見せる（暗算に任せると、そのまま相づちで間違いを認めてしまう）。
+    """
+    calc = get_tool("calc")
+    return bool(_DIGIT_RE.search(body)) and calc is not None and tool_score(calc, body) > 0
 
 QUESTION_MARKS: tuple[str, ...] = (
     "？", "?", "いつ", "どこ", "だれ", "誰", "何", "なに", "なん", "どう", "どれ", "どの", "どんな", "いくら", "いくつ",
@@ -129,6 +140,8 @@ def is_small_talk(letter: Letter) -> bool:
     """
     body = letter.body.strip()
     if not body or letter.kind in TASK_KINDS or _URL_RE.search(body) or asks_memo(body):
+        return False
+    if needs_calc(body) or asks_delete(body):
         return False
     if any(w in body for w in QUESTION_MARKS):
         return False
