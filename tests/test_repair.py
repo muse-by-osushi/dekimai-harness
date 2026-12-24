@@ -93,3 +93,18 @@ class CallDirectivesTest(unittest.TestCase):
     def test_leaves_other_text_alone(self):
         for raw in ("right now(ish) ok", "calc(1, 2)", "acalc(x=1)", "計算（あとで）します", "now (笑)"):
             self.assertEqual(self.convert(raw), (raw, []), raw)
+
+
+class BareExpressionTest(unittest.TestCase):
+    def test_reads_expression_and_drops_mental_answer(self):
+        from dekimai.guard.repair import bare_expression
+
+        self.assertEqual(bare_expression("14 ÷ 35 * 100"), "14 ÷ 35 * 100")
+        self.assertEqual(bare_expression("2400 - (2400 * 0.15) = 2000"), "2400 - (2400 * 0.15)")
+        self.assertEqual(bare_expression("2400 × 15% = 360"), "2400 × 15/100")
+
+    def test_no_expression(self):
+        from dekimai.guard.repair import bare_expression
+
+        for text in ("分かりません", "約 40.0% です", "2027-01-10 です", "12 人です"):
+            self.assertIsNone(bare_expression(text), text)

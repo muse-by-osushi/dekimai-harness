@@ -63,7 +63,7 @@ from dekimai.guard.checks import (
     check_tool_syntax,
     retry_message,
 )
-from dekimai.guard.repair import RepairingLoader, call_directives, fenced_directives
+from dekimai.guard.repair import RepairingLoader, bare_expression, call_directives, fenced_directives
 from dekimai.guard.stop import RETRY_AFTER_STOP_INSTRUCTION
 from dekimai.log import CallLog, CallRecord
 from dekimai.mailbox import Letter, LetterFormatError, Mailbox, signature_mismatch, write_atomic
@@ -445,6 +445,11 @@ class Watcher:
                                              small_talk=small_talk)
                 if again is not None:
                     reply = again
+                # 呼び方を伝えても式を文に書くだけなら、その式で calc を呼ぶ（暗算の答えは使わない）
+                if missed[0].name == "calc" and not (reply.tool_calls or reply.read_urls):
+                    expr = bare_expression(reply.text)
+                    if expr is not None:
+                        reply = replace(reply, tool_calls=[ToolCall("calc", {"expression": expr})])
             if reply.text.strip():
                 last_text = reply.text.strip()
                 trace.final_evidence = list(reply.evidence)

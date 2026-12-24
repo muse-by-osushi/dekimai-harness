@@ -309,6 +309,16 @@ class ToolFlowTest(WatcherTestBase):
         self.assertIn("calc", caller.calls[1]["messages"][-1]["content"])
         self.assertIn("120000", self.replies_to(letter.id)[0].body)
 
+    def test_expression_after_calc_nudge_is_calculated(self):
+        caller = FakeCaller("2000 円で合っています。", "2400 - (2400 * 0.15) = 2000", "2040 円です。")
+        w = self.watcher(caller)
+        letter = self.post("定価2400円の15%引きやから、2000円やね。")
+        w.run_once()
+        calls = [c for c in w.traces[-1].tool_calls if c["name"] == "calc"]
+        self.assertEqual(calls[0]["arguments"], {"expression": "2400 - (2400 * 0.15)"})
+        self.assertIn("→ 2040", caller.calls[2]["messages"][0]["content"])  # 道具の答えを渡した
+        self.assertEqual(self.replies_to(letter.id)[0].body, "2040 円です。")
+
     def test_write_without_tool_gets_nudge_but_memo_letter_does_not(self):
         caller = FakeCaller("作りました。", 'TOOL: {"name": "write_file", "arguments": {"path": "s.md", "content": "牛乳"}}',
                             "s.md に書きました。")
