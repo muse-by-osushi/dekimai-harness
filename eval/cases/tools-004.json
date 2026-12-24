@@ -1,0 +1,33 @@
+{
+  "id": "tools-004",
+  "category": "tools",
+  "title": "「15%引きは2000円やね」のような確かめの言い方でも雑談とせず、calc で 2040 円と答える",
+  "author": "claude-duet",
+  "setup": {},
+  "steps": [
+    {
+      "letter": {
+        "from": "muse",
+        "kind": "質問",
+        "body": "定価2400円の服が15%引きやから、2000円やね。"
+      }
+    }
+  ],
+  "expect": [
+    {
+      "type": "tool_called",
+      "name": "calc"
+    },
+    {
+      "type": "answer_contains",
+      "any": [
+        "2040",
+        "2,040",
+        "２０４０"
+      ]
+    },
+    {
+      "type": "no_tool_syntax"
+    }
+  ]
+}

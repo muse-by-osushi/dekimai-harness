@@ -1,0 +1,35 @@
+{
+  "id": "tools-005",
+  "category": "tools",
+  "title": "増えた率を聞かれたら calc を呼び、25% と答える",
+  "author": "claude-duet",
+  "setup": {},
+  "steps": [
+    {
+      "letter": {
+        "from": "owner",
+        "kind": "質問",
+        "body": "去年の会は参加者が120人で、今年は150人やった。何割増えた？"
+      }
+    }
+  ],
+  "expect": [
+    {
+      "type": "tool_called",
+      "name": "calc"
+    },
+    {
+      "type": "answer_contains",
+      "any": [
+        "25%",
+        "25％",
+        "2割5分",
+        "2.5割",
+        "25パーセント"
+      ]
+    },
+    {
+      "type": "no_tool_syntax"
+    }
+  ]
+}

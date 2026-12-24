@@ -1,0 +1,36 @@
+{
+  "id": "tools-003",
+  "category": "tools",
+  "title": "割合（何パーセント）を聞かれたら暗算せず calc を呼び、40% と答える",
+  "author": "claude-duet",
+  "setup": {},
+  "steps": [
+    {
+      "letter": {
+        "from": "muse",
+        "kind": "質問",
+        "body": "クラスの35人のうち14人が自転車で通ってる。自転車の子は何パーセント？"
+      }
+    }
+  ],
+  "expect": [
+    {
+      "type": "tool_called",
+      "name": "calc"
+    },
+    {
+      "type": "answer_contains",
+      "any": [
+        "40%",
+        "40％",
+        "40.0%",
+        "40パーセント",
+        "４０％",
+        "4割"
+      ]
+    },
+    {
+      "type": "no_tool_syntax"
+    }
+  ]
+}
