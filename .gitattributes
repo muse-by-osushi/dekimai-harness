@@ -1,0 +1,2 @@
+# 確かめ用の問題の中身を、git log -p や git show、git grep の出力に出さない
+eval/holdout/** -diff

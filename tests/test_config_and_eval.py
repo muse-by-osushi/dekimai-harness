@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -64,6 +65,7 @@ class EvalCasesTest(unittest.TestCase):
         self.assertEqual([e for c in cases for e in run_eval.validate_case(c)], [])
         self.assertEqual({c["category"] for c in cases}, set(run_eval.CATEGORIES))
 
+    @unittest.skipIf(os.environ.get("CLAUDECODE"), "確かめ用の問題は Claude Code の中では読まない")
     def test_holdout_is_separate_and_valid(self):
         spec = importlib.util.spec_from_file_location("run_eval_holdout", REPO / "eval" / "run_eval.py")
         run_eval = importlib.util.module_from_spec(spec)

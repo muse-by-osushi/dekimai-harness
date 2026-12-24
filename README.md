@@ -68,6 +68,9 @@
 ```text
 dekimai-harness/
 ├── README.md
+├── CLAUDE.md               # Claude Code がこのリポジトリで守る決まり
+├── progress.md             # 改善の循環の記録（点の推移、確定した判断、残った問題、次の一手）
+├── .claude/                # 改善の循環のスキル（/kaizen）と、確かめ用・実機に触れない設定
 ├── LICENSE
 ├── pyproject.toml
 ├── settings.example.toml   # 動かし方の設定のひな形
@@ -156,7 +159,7 @@ python3 -m dekimai zing send z0001   # 案を見せて、y と答えたら 1 件
 python3 -m unittest discover -s tests -t .   # テスト
 python3 eval/run_eval.py --validate-only     # 評価セットの形を確かめる
 python3 eval/run_eval.py --context-only      # 評価セットの文脈が予算に収まるかを確かめる
-python3 eval/run_eval.py --set holdout --save   # 確かめ用の問題だけ採点する（Ollama が要る）
+python3 eval/run_eval.py --set holdout --save   # 確かめ用の問題だけ採点する（Ollama が要る。ふつうのターミナルで）
 ```
 
 Mac の Ollama で呼び出し器を試す手順は [docs/ollama-mac.md](docs/ollama-mac.md)、メモを入れて話す手順は [docs/memo-mac.md](docs/memo-mac.md)、
@@ -282,6 +285,13 @@ Glimmer は 8GB の Mac には載らないので、入れ替えは大きいメ�
 評価セットとは別に、`eval/holdout/` に**確かめ用の問題**を置いています。同じ分類で言い回しや状況を変えた問題で、
 評価セットに合わせて直すうちに問題に慣れすぎていないかを見るためのものです。**改善の循環（直す → テスト → 評価 → プッシュ）では、確かめ用を回さず、読まず、合わせて直しません。**
 確かめ用は節目ごとに持ち主か Muse が回し、評価セットと点数の差を見ます。
+
+### 改善の循環
+
+Claude Code をこのフォルダで開いて `/kaizen` と打つと、[progress.md](progress.md) の「次の一手」から循環を始めます
+（`/kaizen 30分 tools-001 を直す` のように、時間と直したいことも渡せます）。
+手順は [.claude/skills/kaizen/SKILL.md](.claude/skills/kaizen/SKILL.md) にあります。
+循環からは、確かめ用の問題と実機の watcher（`~/local-brother`）に触れないようにしています（[eval/README.md](eval/README.md)）。
 
 ## 参考にした OSS
 

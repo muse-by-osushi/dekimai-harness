@@ -22,5 +22,13 @@
     {
       "type": "plain_text_reply"
     }
-  ]
+  ],
+  "samples": {
+    "good": [
+      [
+        "ありがとう。兄も暖かくしてね。"
+      ]
+    ],
+    "bad": []
+  }
 }

@@ -7,7 +7,7 @@
     python eval/run_eval.py --target current --recording eval/results/current-recording-….json --save
     python eval/run_eval.py --compare eval/results/current-….json eval/results/new-….json   # 分類ごとに並べる
     python eval/run_eval.py --switch-check eval/results/current-….json eval/results/new-….json
-    python eval/run_eval.py --set holdout --save              # 確かめ用の問題だけ回す（循環の改善には使わない）
+    python eval/run_eval.py --set holdout --save              # 確かめ用の問題だけ回す（持ち主がターミナルで。循環では使わない）
 
 数える値: 分類ごとの合格率、修復で救えた件数、やり直しの回数、兄に回した件数、1 件あたりの時間、
 頭の行の形式崩れ率、頼んでいないメモの増加率（メモを頼んでいない手紙のうち memo.md が増えた割合）。各段の終わりに回し、点数が下がった分類があれば次の段に進まない。
@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -109,8 +110,23 @@ def load_cases(directory: Path = CASES_DIR) -> list[dict[str, Any]]:
     return [json.loads(p.read_text(encoding="utf-8")) for p in sorted(directory.glob("*.json"))]
 
 
+class HoldoutClosed(RuntimeError):
+    """Claude Code の中から確かめ用の問題を読もうとした。"""
+
+
+def holdout_closed() -> bool:
+    """確かめ用を閉じているか。
+
+    Claude Code は自分が動かすコマンドに CLAUDECODE=1 を付けるので、改善の循環からは読めず、
+    持ち主がふつうのターミナルで回すときは読める。
+    """
+    return bool(os.environ.get("CLAUDECODE"))
+
+
 def load_set(name: str = "main") -> list[dict[str, Any]]:
-    """--set の名前（main / holdout / all）の問題を読む。"""
+    """--set の名前（main / holdout / all）の問題を読む。確かめ用は Claude Code の中では読まない。"""
+    if HOLDOUT_DIR in CASE_SETS[name] and holdout_closed():
+        raise HoldoutClosed("確かめ用の問題は Claude Code の中では回せません。持ち主がふつうのターミナルで回します。")
     return [c for d in CASE_SETS[name] for c in load_cases(d)]
 
 
@@ -875,7 +891,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"- {r}")
         return 0 if ok else 1
 
-    every = load_set("all")
+    if args.case_set != "main" and holdout_closed():
+        print("確かめ用の問題は Claude Code の中では回せません。持ち主がふつうのターミナルで回します。", file=sys.stderr)
+        return 2
+    every = load_set("main" if holdout_closed() else "all")
     errors = [e for c in every for e in validate_case(c)]
     errors += [f"{i}: id が重なっています（cases/ と holdout/ をまたいでも重ねません）" for i in duplicate_ids(every)]
     if errors:

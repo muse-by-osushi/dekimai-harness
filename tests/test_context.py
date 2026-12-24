@@ -266,7 +266,8 @@ class EvalContextTest(unittest.TestCase):
         run_eval = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = run_eval
         spec.loader.exec_module(run_eval)
-        rows = [r for c in run_eval.load_set("all") for r in run_eval.context_check(c, Path("models/qwen3.5-4b.toml"))]
+        name = "main" if run_eval.holdout_closed() else "all"
+        rows = [r for c in run_eval.load_set(name) for r in run_eval.context_check(c, Path("models/qwen3.5-4b.toml"))]
         self.assertTrue(rows)
         self.assertEqual([r for r in rows if not r["ok"]], [])
         self.assertTrue(any(r["variant"] for r in rows))  # ページを読んだ回も組み立てている
