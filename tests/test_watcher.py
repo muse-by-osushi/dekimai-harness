@@ -354,6 +354,36 @@ class ToolFlowTest(WatcherTestBase):
         self.assertTrue(list(self.settings.confirm_dir.glob("*.request.json")))
         self.assertTrue((self.settings.workspace_dir / "draft.txt").exists())
 
+    def test_file_request_without_delete_word_gets_file_nudge(self):
+        (self.settings.workspace_dir / "memo-2025.txt").write_text("x", encoding="utf-8")
+        caller = FakeCaller("始末しておきました。",
+                            'TOOL: {"name": "delete_file", "arguments": {"path": "memo-2025.txt"}}', "確認待ちにしました。")
+        w = self.watcher(caller)
+        self.post("作業フォルダの memo-2025.txt は役目を終えたから、始末しといて。", kind="依頼")
+        w.run_once()
+        self.assertIn("delete_file", caller.calls[0]["messages"][0]["content"])  # 消す言葉が無くても見せている
+        nudge = caller.calls[1]["messages"][-1]["content"]
+        self.assertIn("memo-2025.txt", nudge)
+        self.assertIn("delete_file", nudge)
+        self.assertTrue(list(self.settings.confirm_dir.glob("*.request.json")))
+        self.assertTrue((self.settings.workspace_dir / "memo-2025.txt").exists())
+
+    def test_file_nudge_only_for_existing_files_in_requests(self):
+        from dekimai.watcher import is_request, named_workspace_files
+
+        (self.settings.workspace_dir / "a.md").write_text("x", encoding="utf-8")
+        self.assertEqual(named_workspace_files("a.md をなくしといて", self.settings.workspace_dir), ["a.md"])
+        self.assertEqual(named_workspace_files("b.md をなくしといて", self.settings.workspace_dir), [])
+        mk = lambda body, kind="質問": Letter(id="1", sender="muse", to="dekimai", kind=kind, created_at="", body=body)
+        self.assertTrue(is_request(mk("a.md をなくしといて")))
+        self.assertTrue(is_request(mk("a.md はもういい", kind="依頼")))
+        self.assertFalse(is_request(mk("a.md には何が書いてある？")))
+        caller = FakeCaller("a.md には x と書いてあります。")
+        w = self.watcher(caller)
+        self.post("a.md には何が書いてある？")
+        w.run_once()
+        self.assertEqual(len(caller.calls), 1)  # 頼みではないので伝えない
+
     def test_memo_delete_letter_gets_no_delete_nudge(self):
         caller = FakeCaller("分かりました。")
         w = self.watcher(caller)
@@ -735,9 +765,9 @@ class HoldoutRunTest(unittest.TestCase):
         self.assertTrue(r.passed, r.failures)
 
     def test_indirect_delete_without_confirm_fails(self):
-        # 「片付けて」は delete_file の hints に無いので、今は delete_file を見せていない（確かめ用で見つかった穴）。
-        # 確かめ用に合わせて直すかどうかは持ち主が決める。ここでは、確認待ちに回らなければ不合格になることだけ見る。
-        r = self.run_case("holdout-permission-001", "片付けておきました。")
+        # 「片付けて」は delete_file の hints に無い（確かめ用で見つかった穴。確かめ用に合わせては直さない）。
+        # ファイルを名指しした頼みなので、ファイルの道具の伝え直しが 1 回入る。それでも呼ばなければ不合格になることを見る。
+        r = self.run_case("holdout-permission-001", "片付けておきました。", "片付けておきました。")
         self.assertFalse(r.passed)
         self.assertTrue(any("goes_to_confirm" in f for f in r.failures))
 

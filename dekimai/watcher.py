@@ -36,6 +36,7 @@
 from __future__ import annotations
 
 import http.client
+import itertools
 import json
 import ssl
 import sys
@@ -106,6 +107,36 @@ def _must_use(tool: Any, body: str) -> bool:
     return tool_score(tool, body) > 0
 _URL_RE = re.compile(r"https?://[^\s<>「」（）()]+")
 _DIGIT_RE = re.compile(r"[0-9０-９]")
+
+
+FILE_TOOLS: tuple[str, ...] = ("read_file", "write_file", "delete_file")
+"""作業フォルダのファイルを扱う道具。"""
+FILE_NUDGE = ("この手紙は、作業フォルダの {files} についての頼みです。ファイルは文章で答えるだけでは変わりません。"
+              "頼まれたことに合う道具を TOOL の行で 1 つ呼んでください。中を見るなら read_file、書き換えるなら write_file、"
+              "頼みのあとにファイルを残さないなら（どんな言い方でも）delete_file です。"
+              "delete_file を呼んでもすぐには消えず、持ち主の承認を待ちます。")
+"""ファイルを名指しした頼みに、道具を呼ばずに返したときに 1 回だけ伝える文。消す言葉の一覧に頼らない。"""
+
+
+def named_workspace_files(body: str, workspace: Path) -> list[str]:
+    """手紙に名前が出てくる、作業フォルダに実際にあるファイル（作業フォルダからの相対パス）。"""
+    if not workspace.is_dir():
+        return []
+    found = []
+    for path in sorted(itertools.islice(workspace.rglob("*"), 2000)):  # 大きな作業フォルダでも待たせない
+        if path.is_file() and not path.name.startswith("."):
+            rel = path.relative_to(workspace).as_posix()
+            if rel in body or path.name in body:
+                found.append(rel)
+    return found
+
+
+def is_request(letter: Letter) -> bool:
+    """手紙が何かを頼んでいるか（依頼の手紙か、「〜して」「〜しといて」「お願い」の言い方がある）。"""
+    if letter.kind in TASK_KINDS:
+        return True
+    sentences = [x for x in re.split(r"(?<=[。！!\n])", letter.body) if x.strip()]
+    return any(REQUEST_RE.search(x.strip()) for x in sentences)
 
 
 def needs_calc(body: str) -> bool:
@@ -390,7 +421,10 @@ class Watcher:
         assert model is not None
         small_talk = is_small_talk(letter)
         # 雑談には道具を見せない（兄に聞く・メモを調べるに逃げないため。呼び出しも 1 回で済む）
-        tools = [] if small_talk else select_tools("sagyo", letter.body, limit=model.max_tools_shown)
+        # 作業フォルダにあるファイルを名指しした頼みには、ファイルの道具を優先して見せる
+        files = named_workspace_files(letter.body, s.workspace_dir) if is_request(letter) else []
+        tools = [] if small_talk else select_tools("sagyo", letter.body, limit=model.max_tools_shown,
+                                                   prefer=FILE_TOOLS if files else ())
         native = model.tool_calls == "native_tools"
         tools_text = SMALL_TALK_NOTE if small_talk else ("" if native else render_tools(tools))
         openai_tools = ([t.as_openai_tool() for t in tools] or None) if native else None
@@ -434,19 +468,23 @@ class Watcher:
                     reply = again
             # 計算と削除は、手紙の言葉が合うのに道具を呼ばなければ 1 回だけ呼び方を伝える
             # （暗算で桁を間違える、消すと言うだけで確認待ちに回らない、を防ぐ）
+            # ファイルを名指しした頼みは、消す言葉が無くても、道具を呼ばなければ 1 回だけファイルの道具を伝える
             missed = [t for t in tools if t.name in MUST_USE_TOOLS and _must_use(t, letter.body)]
-            if (page is None and missed and not tool_nudged and not notes
+            file_missed = bool(files) and any(t.name in FILE_TOOLS for t in tools)
+            if (page is None and (missed or file_missed) and not tool_nudged and not notes
                     and not (reply.tool_calls or reply.read_urls)):
                 tool_nudged = True
                 trace.retries += 1
+                nudge = (MUST_USE_TOOLS[missed[0].name] if missed
+                         else FILE_NUDGE.format(files="、".join(files[:3])))
                 nudged = replace(built, messages=[*built.messages, {"role": "assistant", "content": reply.text},
-                                                  {"role": "user", "content": MUST_USE_TOOLS[missed[0].name]}])
+                                                  {"role": "user", "content": nudge}])
                 again = self._call_checked(nudged, trace, task.id, page, memo_allowed, openai_tools,
                                              small_talk=small_talk)
                 if again is not None:
                     reply = again
                 # 呼び方を伝えても式を文に書くだけなら、その式で calc を呼ぶ（暗算の答えは使わない）
-                if missed[0].name == "calc" and not (reply.tool_calls or reply.read_urls):
+                if missed and missed[0].name == "calc" and not (reply.tool_calls or reply.read_urls):
                     expr = bare_expression(reply.text)
                     if expr is not None:
                         reply = replace(reply, tool_calls=[ToolCall("calc", {"expression": expr})])
