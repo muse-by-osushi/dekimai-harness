@@ -148,3 +148,4 @@ python eval/run_eval.py --switch-check eval/results/current-….json eval/result
 実在する番号を挙げても、答えと関係のない行なら不合格です。
 
 結果は `eval/results/` に置きます（Git には入れません）。
+落ちた問題には、モデルの生の返事と差し戻しの理由（`calls`）も残ります。確かめ用の問題には残しません。

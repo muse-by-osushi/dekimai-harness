@@ -40,6 +40,8 @@ class ToolContext:
     """今処理している手紙の番号（兄に聞くときの reply_to に使う）。"""
     mailbox: Any = None
     """``dekimai.mailbox.Mailbox``（兄に聞く道具が手紙を置くのに使う）。"""
+    sender_note: str | None = None
+    """兄への質問の手紙がそのまま返事になるときに、頭に付ける注記（差出人と署名の食い違い）。"""
 
 
 @dataclass

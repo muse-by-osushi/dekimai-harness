@@ -26,13 +26,14 @@ def _run(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         return ToolResult(ok=False, error="question が空です")
     if ctx.mailbox is None:
         return ToolResult(ok=False, error="郵便受けが使えません")
+    note = f"（注記: {ctx.sender_note}）\n" if ctx.sender_note else ""
     letter = Letter(
         id=ctx.mailbox.next_id(),
         sender="dekimai",
         to="muse",
         kind="質問",
         created_at=datetime.now().astimezone().isoformat(timespec="seconds"),
-        body=f"{QUESTION_HEAD}\n{question}",
+        body=f"{note}{QUESTION_HEAD}\n{question}",
         reply_to=ctx.letter_id,
     )
     ctx.mailbox.send(letter)

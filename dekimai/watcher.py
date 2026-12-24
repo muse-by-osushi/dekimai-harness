@@ -492,7 +492,8 @@ class Watcher:
         openai_tools = ([t.as_openai_tool() for t in tools] or None) if native else None
         shown = {t.name for t in tools}
         history = history_from_letters(self.mailbox.done_letters(), self.mailbox.replies_with_evidence())
-        ctx = ToolContext(settings=s, memory=self.memory, task_id=task.id, letter_id=letter.id, mailbox=self.mailbox)
+        ctx = ToolContext(settings=s, memory=self.memory, task_id=task.id, letter_id=letter.id, mailbox=self.mailbox,
+                          sender_note=trace.sender_note if letter.sender == "muse" else None)
         runner = ToolRunner(ctx, self.confirm, max_rounds=s.max_tool_rounds)
         read_budget = LetterReadBudget()
         memo_allowed = (not s.memo_only_when_asked) or asks_memo(letter.body)
@@ -691,7 +692,7 @@ class Watcher:
         if not strip_evidence(reply.text) and not (reply.read_urls or reply.tool_calls or reply.memo_proposals):
             problems.append(Problem("empty", "返事が空です。兄への返事を文章で書いてください"))
         problems += check_length(reply)
-        problems += check_examples(reply, letter.body)
+        problems += check_examples(reply)
         claim = check_memo_claim(reply, asked=requests_memo(letter), can_save=memo_allowed and page is None,
                                  backed=_memo_backed(reply, letter, trace), small_talk=small_talk)
         problems += claim
@@ -702,6 +703,10 @@ class Watcher:
             how_to = "" if claim else "、" + MEMO_HOW_TO  # メモの書き方は 1 回だけ伝える
             evidence = [Problem("evidence", evidence[0].message + "。これから書くメモには番号を付けません。番号を消し"
                                 + (how_to or "てください"))]
+        elif evidence:
+            # 番号の間違いだけを伝えると、近い番号に付け替えるだけになるので、選び方まで伝える
+            evidence = [Problem("evidence", evidence[0].message + "。答えが書いてあるメモの行を探し、その行の頭の番号を"
+                                "書き写してください。合う行が無ければ、番号を書かないでください")]
         problems += evidence
         if memo_allowed:
             problems += check_promises_have_when(reply)

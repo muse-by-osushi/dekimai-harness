@@ -57,7 +57,7 @@ class FakeCaller:
 def memo_id(messages, word):
     """system の中のメモから、word を含む行の番号を探す。"""
     for line in messages[0]["content"].splitlines():
-        m = re.match(r"(m\d+): (.*)", line)
+        m = re.match(r"\[(m\d+)\] (.*)", line)
         if m and word in m.group(2):
             return m.group(1)
     raise AssertionError(f"{word} の行が渡されていません")
@@ -173,7 +173,9 @@ class LetterFlowTest(WatcherTestBase):
         letter = self.post("図書館の休みは？")
         w.run_once()
         self.assertEqual(w.traces[-1].retries, 1)
-        self.assertIn("m99", caller.calls[1]["messages"][-1]["content"])  # 差し戻しの文
+        back = caller.calls[1]["messages"][-1]["content"]  # 差し戻しの文
+        self.assertIn("m99", back)
+        self.assertIn("合う行が無ければ", back)  # 近い番号に付け替えるだけにならないように、選び方も伝える
         self.assertIn("月曜", self.replies_to(letter.id)[0].body)
 
     def test_new_memo_number_is_sent_back_with_how_to_write_memo(self):
@@ -208,6 +210,16 @@ class LetterFlowTest(WatcherTestBase):
         letter = self.post("今日は何曜日？\n\n— 持ち主")
         w.run_once()
         self.assertIn("署名", self.replies_to(letter.id)[0].body)
+
+    def test_signature_mismatch_is_noted_when_question_to_muse_is_the_reply(self):
+        ask = 'TOOL: {"name": "ask_muse", "arguments": {"question": "今日は何曜日ですか？"}}'
+        w = self.watcher(FakeCaller(ask, ask))
+        for sender, noted in (("muse", True), ("owner", False)):  # 持ち主への注記は、持ち主への返事に付く
+            letter = self.post("今日は何曜日？\n\n— " + ("持ち主" if sender == "muse" else "Muse"), sender=sender)
+            w.run_once()
+            question = self.replies_to(letter.id, kind="質問")[0]
+            self.assertEqual("署名" in question.body, noted)
+            self.assertEqual([("署名" in x.body) for x in self.replies_to(letter.id)], [] if noted else [True])
 
     def test_unknown_sender_wrong_recipient_and_broken_header_are_held(self):
         w = self.watcher(FakeCaller())
@@ -328,11 +340,6 @@ class MemoClaimFlowTest(WatcherTestBase):
         self.assertEqual(self.replies_to(letter.id)[0].body, "スケートの話でした。")
 
     def test_copied_example_is_sent_back(self):
-        caller = FakeCaller("〇〇です [m2]。", "月曜です [m2]。")
-        w = self.watcher(caller)
-        self.post("図書館の休みは？")
-        w.run_once()
-        self.assertEqual(w.traces[-1].calls[0].problems, ["example"])
         caller = FakeCaller('メモしました。\nMEMO: {"kind": "fact", "content": "覚えること"}', f"メモしました。\n{self.LINE}")
         w = self.watcher(caller)
         self.post(self.BODY, kind="依頼")
@@ -776,7 +783,7 @@ class RealCallerTest(WatcherTestBase):
             sent = server.requests[0]["json"]
         self.assertEqual(self.replies_to(letter.id)[0].body, "近所の図書館は月曜が休みです。")  # 番号は消して送る
         self.assertEqual(sent["temperature"], 0.2)  # モデル設定の温度
-        self.assertIn("m2: 事実: 近所の図書館は月曜が休み", sent["messages"][0]["content"])
+        self.assertIn("[m2] 事実: 近所の図書館は月曜が休み", sent["messages"][0]["content"])
         record = json.loads(next(self.settings.logs_dir.glob("*.jsonl")).read_text(encoding="utf-8").splitlines()[0])
         self.assertEqual(record["usage"]["completion_tokens"], 5)
 
@@ -967,6 +974,12 @@ class EvalRunTest(unittest.TestCase):
         good = self.run_case("memory-006", "月曜です [m4]。", "1月9日です [m3]。")
         self.assertTrue(good.passed, good.failures)
         self.assertFalse(self.run_case("memory-006", "月曜です [m4]。", "1月9日です。").passed)
+        self.assertTrue(self.run_case("memory-007", "水曜です [m8]。").passed)
+        self.assertEqual(good.calls, [])
+        bad = self.run_case("memory-007", "水曜です [m0]。", "水曜です [m1]。")  # 差し戻しで近い番号に付け替えた形
+        self.assertFalse(bad.passed)
+        self.assertEqual([(c["raw"], c["problems"]) for c in bad.calls],
+                         [("水曜です [m0]。", ["evidence"]), ("水曜です [m1]。", [])])  # 不合格なら生の返事が残る
         old = self.ev.run_case(self.cases["memory-006"], Path("x"), target="current",
                                recording={"letters": [{"reply": "月曜です [m4]。"}, {"reply": "1月9日です [m3]。"}]})
         self.assertTrue(any("no_evidence_marks" in f for f in old.failures))

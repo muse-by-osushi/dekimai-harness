@@ -2,7 +2,7 @@
 
 - 形の検査: 頭の行（MEMO / TOOL / READ）が読めるか、文章の長さ。
 - 中身の検査: 根拠の番号がメモに実在するか、約束に日時があるか、書いていないメモを書いたと言っていないか、
-  決まりの例文を写しただけでないか。
+  MEMO の行の例を写しただけでないか。
 - 表記の検査: 固有名詞の辞書と 1 文字違いの語（「テニス」→「デニス」）、
   日本語に無い簡体字（「之约」の「约」など）。自動では直さず差し戻す。
 """
@@ -99,15 +99,12 @@ def check_memo_claim(reply: Reply, asked: bool, can_save: bool, backed: bool = F
                     "前からメモにあることなら「メモに書いてあります」と番号を付けてください")]
 
 
-EXAMPLE_MARKS: tuple[str, ...] = ("〇〇", "○○")
 EXAMPLE_MEMOS: tuple[str, ...] = ("何を", "覚えること")
 """決まり（prompts/）と差し戻しの文の例に使っている、穴埋めの言葉。"""
 
 
-def check_examples(reply: Reply, letter_body: str = "") -> list[Problem]:
-    """決まりの例文を、穴埋めのまま写した返事を差し戻す（手紙に同じ言葉があれば止めない）。"""
-    if any(w in reply.text and w not in letter_body for w in EXAMPLE_MARKS):
-        return [Problem("example", "例の「〇〇」がそのまま残っています。手紙への答えを自分の文で書いてください")]
+def check_examples(reply: Reply) -> list[Problem]:
+    """MEMO の行の例を、穴埋めのまま写した返事を差し戻す。"""
     if any(p.content.strip() in EXAMPLE_MEMOS for p in reply.memo_proposals):
         return [Problem("example", "MEMO の content が例のままです。手紙で頼まれた、覚える中身を書いてください")]
     return []

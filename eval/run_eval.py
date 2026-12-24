@@ -104,6 +104,8 @@ class CaseResult:
     """同じ問題を何回目に回したか（--repeat）。"""
     checks: list[tuple[str, bool]] = field(default_factory=list)
     """採点した検査ごとの合否（type, ok）。今の版と同じ検査だけで比べるときに使う。"""
+    calls: list[dict[str, Any]] = field(default_factory=list)
+    """不合格のときの、モデルの生の返事と検査で見つかった問題（呼んだ順）。原因を調べるために結果に残す。"""
 
 
 def load_cases(directory: Path = CASES_DIR) -> list[dict[str, Any]]:
@@ -677,9 +679,19 @@ def run_case(case: dict[str, Any], model_config: Path, target: str = "new", call
         return result
     runs, root = run_new(case, model_config, caller=caller, seed=seed, temperature=temperature)
     try:
-        return grade(case, runs, "new", workspace=root / "workspace", confirm_dir=root / "confirm")
+        result = grade(case, runs, "new", workspace=root / "workspace", confirm_dir=root / "confirm")
+        if not result.passed and not case["id"].startswith("holdout-"):  # 確かめ用の中身は結果に残さない
+            result.calls = raw_calls(root / "logs")
+        return result
     finally:
         shutil.rmtree(root, ignore_errors=True)
+
+
+def raw_calls(logs_dir: Path) -> list[dict[str, Any]]:
+    """1 問の記録から、モデルの生の返事と差し戻しの理由だけを抜き出す。"""
+    rows = [json.loads(ln) for p in sorted(logs_dir.glob("*.jsonl")) for ln in p.read_text(encoding="utf-8").splitlines()]
+    return [{"raw": r["raw_output"], "problems": r.get("problems", []), "stopped_by": r.get("stopped_by")}
+            for r in rows if "raw_output" in r]
 
 
 def summarize(results: list[CaseResult]) -> dict[str, Any]:
@@ -991,7 +1003,8 @@ def main(argv: list[str] | None = None) -> int:
             "repeat": repeat, "recording": args.recording.name if args.recording else None, "summary": summary,
             "cases": [{"id": r.id, "category": r.category, "run": r.run, "passed": r.passed, "graded": r.graded,
                        "failures": r.failures, "skipped": r.skipped,
-                       "checks": [{"type": t, "ok": ok} for t, ok in r.checks]} for r in results],
+                       "checks": [{"type": t, "ok": ok} for t, ok in r.checks],
+                       **({"calls": r.calls} if r.calls else {})} for r in results],
         }, ensure_ascii=False, indent=2), encoding="utf-8")
         print(f"結果を残しました: {out}")
     return 0

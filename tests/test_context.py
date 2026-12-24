@@ -77,8 +77,8 @@ class BuildTest(unittest.TestCase):
         # 決まりごと → メモ → 道具 → タスクの経過 の順
         positions = [system.index(s) for s in ("作業モードの決まり", "## あなたのメモ", "## 使える道具", "## このタスクの経過")]
         self.assertEqual(positions, sorted(positions))
-        self.assertIn("m1: わたしの名前はデキマイ。", system)
-        self.assertIn("m3: 約束: ソウタさんと映画を見る（いつ: 2027-01-10）", system)
+        self.assertIn("[m1] わたしの名前はデキマイ。", system)
+        self.assertIn("[m3] 約束: ソウタさんと映画を見る（いつ: 2027-01-10）", system)
         self.assertIn("[~]", MEMO)
         self.assertNotIn("[!]", system)  # 印は外して渡す
         self.assertEqual(msgs[-1]["content"], "兄の Muse からの手紙（質問）:\nソウタさんと映画を見るのはいつ？")
@@ -167,13 +167,13 @@ class HistoryTest(unittest.TestCase):
 
 
 class PromptExampleTest(unittest.TestCase):
-    def test_examples_do_not_pass_as_an_answer(self):
-        # 手本の番号は、メモに実在しない m0 だけ（行番号は 1 から）。写されたら必ず差し戻る
+    def test_no_example_number_to_copy(self):
+        # 決まりに番号の例を書かない。[m12] は返事に丸写しされ、[m0] にしたら先頭の [m1] に付け替わった疑いがある
         from dekimai.context import MEMO_HEADER
         from dekimai.schema import find_evidence
 
         for text in (MEMO_HEADER, *(p.read_text(encoding="utf-8") for p in (REPO / "prompts").glob("*.md"))):
-            self.assertLessEqual(set(find_evidence(text)), {"m0"})
+            self.assertEqual(find_evidence(text), [])
 
 
 class PageTest(unittest.TestCase):
@@ -194,7 +194,7 @@ class PageTest(unittest.TestCase):
         self.assertLess(built.page_chars, len(page.text))
         self.assertIn("途中で切っています", built.messages[-1]["content"])
         self.assertLessEqual(built.estimated_tokens, built.budget)
-        self.assertIn("m1: わたしの名前はデキマイ。", built.messages[0]["content"])  # 常駐は残る
+        self.assertIn("[m1] わたしの名前はデキマイ。", built.messages[0]["content"])  # 常駐は残る
 
     def test_page_never_enters_history(self):
         # 履歴は手紙のファイルから作るので、ページの本文は入らない
