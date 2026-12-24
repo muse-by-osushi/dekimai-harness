@@ -25,6 +25,7 @@ from pathlib import Path
 from datetime import datetime
 
 from dekimai.config import DEFAULT_SETTINGS_PATH, ConfigError, load_model_config, load_settings
+from dekimai.lock import AlreadyRunningError, watcher_lock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 EXAMPLE_SETTINGS = REPO_ROOT / "settings.example.toml"
@@ -76,7 +77,8 @@ def _cmd_once(args: argparse.Namespace) -> int:
     from dekimai.watcher import Watcher
 
     settings = load_settings(args.settings, repo_root=REPO_ROOT)
-    print(f"{Watcher(settings).run_once()} 通処理しました")
+    with watcher_lock(settings.data_dir):
+        print(f"{Watcher(settings).run_once()} 通処理しました")
     return 0
 
 
@@ -483,6 +485,9 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigError as e:
         print(f"設定のエラー: {e}", file=sys.stderr)
         return 2
+    except AlreadyRunningError as e:
+        print(str(e), file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

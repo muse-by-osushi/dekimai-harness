@@ -27,7 +27,7 @@
 7. 検査を通った返事だけを郵便受けに置き（一時ファイルを経由する）、手紙を done/ に移す。
 
 モデルを呼べなかったとき（Ollama が止まっているなど）は、手紙を in/ に残したまま見回りを終える。
-次の見回りでもう一度処理する。
+次の見回りでもう一度処理する。タスクは 1 通に 1 件のまま使い回し、兄の答えを待っていたタスクは待ちに戻す。
 
 今の版からの移行: 暫定版の watcher は実機で動いている。この新しい見張りは、
 評価セットで今の版と同等以上の点数が出るまで実機には入れない（README の「今の版からの移行」）。
@@ -66,6 +66,7 @@ from dekimai.guard.checks import (
 )
 from dekimai.guard.repair import RepairingLoader, bare_expression, call_directives, fenced_directives
 from dekimai.guard.stop import RETRY_AFTER_STOP_INSTRUCTION
+from dekimai.lock import watcher_lock
 from dekimai.log import CallLog, CallRecord
 from dekimai.mailbox import Letter, LetterFormatError, Mailbox, signature_mismatch, write_atomic
 from dekimai.memory import MemoryStore
@@ -189,6 +190,8 @@ TOOLS_STOPPED_ANSWER = "道具を何度も使いましたが、終わりまで�
 ASKED_MUSE_ANSWER = "分からないところがあるので、兄に聞いています。答えが来たら続きをやります。"
 CONFIRM_NOTE = "（取り返しのつかない操作なので、持ち主の確認待ちに回しました。確認番号: {ids}）"
 TOOL_NOTES_TRAILER = "道具の結果は上のとおりです。同じ道具をもう一度呼ばず、結果をもとに返事を文章で書いてください。"
+WAITING_MODEL = "モデル"
+"""モデルを呼べずに止まったタスクの ``waiting_for``。手紙は in/ に残っているので、次の見回りで同じタスクを使う。"""
 ERROR_BACKOFF_SECONDS = 30.0
 """モデルを呼べなかった後、次の見回りまで待つ秒数。"""
 
@@ -322,13 +325,17 @@ class Watcher:
     # ---------- 見回り ----------
 
     def run_forever(self) -> None:
-        """``poll_interval_seconds`` おきに ``run_once`` を呼び続ける。"""
-        while True:
-            self.run_once()
-            wait = self.settings.poll_interval_seconds
-            if self.last_error:
-                wait = max(wait, ERROR_BACKOFF_SECONDS)
-            time.sleep(wait)
+        """``poll_interval_seconds`` おきに ``run_once`` を呼び続ける。
+
+        同じデータフォルダの見張りがもう動いていれば AlreadyRunningError（2 つで同じ手紙を処理しないため）。
+        """
+        with watcher_lock(self.settings.data_dir):
+            while True:
+                self.run_once()
+                wait = self.settings.poll_interval_seconds
+                if self.last_error:
+                    wait = max(wait, ERROR_BACKOFF_SECONDS)
+                time.sleep(wait)
 
     def run_once(self) -> int:
         """確認待ちの答え、届いている手紙、時刻になった見回りを 1 回分処理する。処理した件数を返す。"""
@@ -365,10 +372,11 @@ class Watcher:
         self.traces.append(trace)
         trace.sender_note = signature_mismatch(letter, self.settings.sender_names)
 
+        before: Task | None = None  # モデルを呼べなかったときに戻す、処理を始める前のタスク
         resumed = self._waiting_task_for(letter)
         if resumed is not None:
-            task, original = resumed
-            task = self.tasks.move(task.id, TaskState.WORKING)
+            before, original = resumed
+            task = self.tasks.move(before.id, TaskState.WORKING)
             work_letter = Letter(
                 id=original.id if original else letter.id,
                 sender=original.sender if original else letter.sender,
@@ -381,7 +389,8 @@ class Watcher:
         else:
             if letter.kind in TASK_KINDS:
                 self._send_receipt(letter)
-            task = self.tasks.create(task_title(letter), letter.id)
+            before = self._task_waiting_model(letter)
+            task = before or self.tasks.create(task_title(letter), letter.id)
             task = self.tasks.move(task.id, TaskState.WORKING)
             work_letter = letter
             reply_target = letter
@@ -390,7 +399,11 @@ class Watcher:
         try:
             outcome = self._work(work_letter, task, trace)
         except CallerError:
-            self.tasks.move(task.id, TaskState.STOPPED)
+            # 手紙は in/ に残り、次の見回りでまた処理する。そのたびにタスクや履歴を増やさない
+            if before is None:
+                self.tasks.move(task.id, TaskState.STOPPED, waiting_for=WAITING_MODEL)
+            else:
+                self.tasks.restore(before)
             raise
 
         text = outcome.text.strip()
@@ -412,6 +425,13 @@ class Watcher:
         for task in self.tasks.by_state(TaskState.WAITING_MUSE):
             if task.waiting_for == letter.reply_to:
                 return task, self.mailbox.find_done(task.source_letter)
+        return None
+
+    def _task_waiting_model(self, letter: Letter) -> Task | None:
+        """前の見回りでこの手紙を処理しかけて、モデルを呼べずに止まったタスク。"""
+        for task in self.tasks.by_state(TaskState.STOPPED):
+            if task.waiting_for == WAITING_MODEL and task.source_letter == letter.id:
+                return task
         return None
 
     def _work(self, letter: Letter, task: Task, trace: LetterTrace) -> Outcome:

@@ -212,9 +212,32 @@ python3 eval/run_eval.py --switch-check eval/results/current-<日時>.json eval/
 ## 8. 切り替えの手順（まだ実行しない）
 
 7 で「切り替えてよい」と出て、持ち主が決めたときの手順です。それまでは実機は今の watcher のままです。
+`<今の版のフォルダ>` は読むだけで、消しません。
 
-1. 今の版の memo.md を、新しい版のデータフォルダ（`~/dekimai-data/memory/memo.md`）にコピーする。常駐にしたい行に `[!]` を付ける（どの行にするかは持ち主が決める）
-2. 兄 Muse に、手紙の置き場所と書き方が変わることを伝える（[letters.md](letters.md)。`inbox.md` の上書きから、`mailbox/in/` に 1 通 1 ファイルへ）
-3. 今の版の watcher を止める
-4. 新しい見張りを launchd で動かす（[launchd/README.md](../launchd/README.md)）
-5. 1 日ほど記録（`logs/`）と返事を見て、おかしければ 4 を止めて今の版に戻す（今の版のフォルダは消さずに残しておく）
+1. **動かす用のコードを別に置く。** `git clone` で `~/dekimai-live` などを作り、見張りはそこから動かす。
+   決まりの文（`prompts/`）は手紙のたびに読むので、直している途中のフォルダから動かすと、その文がそのまま効く
+2. **データフォルダを作る。** 試したときの `~/dekimai-data` があれば名前を変えてから、`python3 -m dekimai init-data`。
+   soul.md の常駐メモが入った `memory/memo.md` ができる
+3. **兄 Muse に手紙を止めてもらい、今の版の watcher を止める。** 最後の手紙に返事が済んでから止める（`inbox.md` と `reply.md` の `id:` が同じ）
+4. **控えを取る。** 今の版のフォルダを丸ごとコピーする
+5. **メモを引き継ぐ。** 止めた後に写す（先に写すと、止めるまでに増えたメモが漏れる）。上書きすると soul.md の行が消えるので、下に足す
+
+   ```sh
+   cat <今の版のフォルダ>/memo.md >> ~/dekimai-data/memory/memo.md
+   echo >> ~/dekimai-data/memory/memo.md
+   ```
+
+   同じ行や間違いを消し、常駐にしたい行の頭に `[!]` を付ける（どの行にするかは持ち主が決める）。
+   常駐は soul.md の分と合わせて 12 行・800 字まで。直し終えたら `memo-at-switch.md` などの名前で写しを残す
+6. **新しい見張りを launchd で動かす**（[launchd/README.md](../launchd/README.md)）
+7. **兄 Muse に、手紙の置き場所と書き方が変わることを伝える**（[letters.md](letters.md)。`inbox.md` の上書きから、`mailbox/in/` に 1 通 1 ファイルへ）
+8. **1 日ほど、記録（`logs/`）と返事を見る。** おかしければ次のとおり戻す
+
+会話の履歴（talk.json）は引き継ぎません。
+
+### 今の版に戻す
+
+1. 兄 Muse に手紙を止めてもらい、`mailbox/in/` が空になるのを待つ
+2. 新しい見張りを止め、plist を `~/Library/LaunchAgents/` から出す（[launchd/README.md](../launchd/README.md) の「止める」）
+3. 切り替えてから増えたメモを、5 で残した写しと `diff` で比べて、要る行だけ今の版の memo.md に足す。`[!]` と `[~]` の印は今の版が知らないので外す
+4. 今の版の watcher を動かし、兄 Muse に手紙の書き方を戻してもらう

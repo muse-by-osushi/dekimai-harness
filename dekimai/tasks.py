@@ -47,7 +47,7 @@ class Task:
     created_at: str
     updated_at: str
     waiting_for: str | None = None
-    """兄待ちなら質問の手紙番号、確認待ちなら確認の番号。"""
+    """兄待ちなら質問の手紙番号、確認待ちなら確認の番号、モデルを呼べずに止まったなら「モデル」。"""
     history: list[str] = field(default_factory=list)
 
 
@@ -89,6 +89,10 @@ class TaskTable:
         task.updated_at = _now()
         self._save(task)
         return task
+
+    def restore(self, task: Task) -> None:
+        """タスクを、前に読んだときの中身に戻す（処理できずに終わった回を無かったことにする）。"""
+        self._save(task)
 
     def by_state(self, state: TaskState) -> list[Task]:
         if not self.directory.exists():

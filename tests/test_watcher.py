@@ -4,9 +4,12 @@ import importlib.util
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -14,10 +17,11 @@ from dekimai.caller import CallerError, CallResult
 from dekimai.config import Settings, load_model_config
 from dekimai.guard.checks import GIVE_UP_ANSWER
 from dekimai.guard.stop import StopReason
+from dekimai.lock import LOCK_NAME, watcher_lock
 from dekimai.mailbox import Letter, format_letter, parse_letter, write_atomic
 from dekimai.reader import BlockedURLError, Page, fetch_page
 from dekimai.tasks import TaskState
-from dekimai.watcher import RECEIPT_TEXT, Watcher, asks_memo, promises_on
+from dekimai.watcher import RECEIPT_TEXT, WAITING_MODEL, Watcher, asks_memo, promises_on
 
 REPO = Path(__file__).resolve().parent.parent
 QWEN = load_model_config(REPO / "models" / "qwen3.5-4b.toml")
@@ -635,6 +639,123 @@ def load_run_eval():
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
+
+
+class ModelDownTest(WatcherTestBase):
+    """Ollama が止まっている間、手紙は残し、タスクは増やさない。"""
+
+    DOWN = CallerError("connect", "Ollama につながりません", retryable=True)
+
+    def all_tasks(self, w):
+        return [w.tasks.get(p.name) for p in sorted(self.settings.tasks_dir.iterdir())]
+
+    def test_one_task_per_letter_while_down(self):
+        w = self.watcher(FakeCaller(*[self.DOWN] * 5, "元気です。"))
+        letter = self.post("調子はどう？")
+        for _ in range(5):
+            self.assertEqual(w.run_once(), 0)
+        tasks = self.all_tasks(w)
+        self.assertEqual([(t.state, t.waiting_for) for t in tasks], [(TaskState.STOPPED, WAITING_MODEL)])
+        size = len(tasks[0].history)
+        self.assertLessEqual(size, 2)  # 失敗のたびに履歴も増えない
+        self.assertEqual(w.run_once(), 1)  # 動き出したら同じタスクで続ける
+        done = self.all_tasks(w)
+        self.assertEqual([(t.state, t.waiting_for) for t in done], [(TaskState.DONE, None)])
+        self.assertEqual(len(self.replies_to(letter.id)), 1)
+
+    def test_same_task_after_restart(self):
+        self.post("調子はどう？")
+        self.watcher(FakeCaller(self.DOWN)).run_once()
+        w = self.watcher(FakeCaller("元気です。"))
+        w.run_once()
+        self.assertEqual([t.state for t in self.all_tasks(w)], [TaskState.DONE])
+
+    def test_finished_stopped_task_is_not_reused(self):
+        w = self.watcher(FakeCaller(self.DOWN, "元気です。"))
+        letter = self.post("調子はどう？")
+        old = w.tasks.create("前に止まったタスク", letter.id)
+        w.tasks.move(old.id, TaskState.STOPPED)  # モデルのせいではなく止まったもの
+        w.run_once()
+        w.run_once()
+        self.assertEqual([t.state for t in self.all_tasks(w)], [TaskState.STOPPED, TaskState.DONE])
+
+    def test_summary_lists_the_letter_once(self):
+        self.settings = replace(self.settings, morning_summary_at="07:30")
+        now = [datetime(2026, 12, 24, 7, 0)]
+        w = self.watcher(FakeCaller(*[self.DOWN] * 4), clock=lambda: now[0].astimezone())
+        self.post("調子はどう？")
+        for _ in range(3):
+            w.run_once()
+        now[0] = datetime(2026, 12, 24, 7, 31)
+        w.run_once()
+        summary = [x for x in self.sent() if x.kind == "まとめ"]
+        self.assertEqual(len(summary), 1)
+        self.assertEqual(summary[0].body.count("調子はどう"), 1)
+
+    def test_answer_from_muse_still_resumes_the_task(self):
+        w = self.watcher(FakeCaller(
+            'TOOL: {"name": "ask_muse", "arguments": {"question": "ハルカさんとの卓球はいつ？"}}',
+            self.DOWN, self.DOWN, "1 月 9 日です。",
+        ))
+        letter = self.post("ハルカさんとの卓球の日を教えて", sender="owner")
+        w.run_once()
+        question = next(x for x in self.sent() if x.kind == "質問")
+        self.post("1 月 9 日だよ", kind="返事", reply_to=question.id)
+        for _ in range(2):
+            w.run_once()
+            (task,) = self.all_tasks(w)
+            self.assertEqual((task.state, task.waiting_for), (TaskState.WAITING_MUSE, question.id))
+        w.run_once()
+        self.assertEqual([t.state for t in self.all_tasks(w)], [TaskState.DONE])
+        self.assertIn("1 月 9 日", self.replies_to(letter.id)[-1].body)  # もとの手紙への返事になる
+
+
+class SingleWatcherTest(WatcherTestBase):
+    """同じデータフォルダの見張りは 1 つだけ。"""
+
+    def settings_file(self):
+        path = self.root / "settings.toml"
+        path.write_text(f'data_dir = "{self.root}"\nmodel_config = "models/qwen3.5-4b.toml"\n'
+                        'morning_summary_at = ""\n', encoding="utf-8")
+        return path
+
+    def cli(self, *args):
+        return subprocess.run([sys.executable, "-m", "dekimai", "--settings", str(self.settings_file()), *args],
+                              cwd=REPO, capture_output=True, text=True, timeout=30)
+
+    def test_second_watcher_is_refused_and_letter_untouched(self):
+        self.post("こんにちは")
+        with watcher_lock(self.root):
+            for command in ("run", "once"):
+                r = self.cli(command)
+                self.assertEqual(r.returncode, 1, r.stderr)
+                self.assertIn(f"プロセス番号 {os.getpid()}", r.stderr)
+                self.assertNotIn("Traceback", r.stderr)
+        self.assertEqual(len(list(self.settings.mailbox_in.glob("*.md"))), 1)
+        self.assertEqual(self.sent(), [])
+
+    def test_lock_is_released(self):
+        with watcher_lock(self.root):
+            pass
+        self.assertEqual(self.cli("once").returncode, 0)  # watcher.lock が残っていても動く
+
+    def test_lock_is_released_when_killed(self):
+        p = subprocess.Popen([sys.executable, "-m", "dekimai", "--settings", str(self.settings_file()), "run"],
+                             cwd=REPO, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            deadline = time.monotonic() + 20
+            while not (self.root / LOCK_NAME).exists() or not (self.root / LOCK_NAME).read_text():
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.05)
+            self.assertEqual(self.cli("once").returncode, 1)
+        finally:
+            p.kill()
+            p.wait()
+        self.assertEqual(self.cli("once").returncode, 0)
+
+    def test_other_data_folder_is_free(self):
+        with tempfile.TemporaryDirectory() as other, watcher_lock(self.root), watcher_lock(Path(other)):
+            pass
 
 
 class EvalRunTest(unittest.TestCase):
