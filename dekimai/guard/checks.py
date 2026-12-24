@@ -1,7 +1,8 @@
 """検査: 形式・根拠・表記を調べ、直すか差し戻すかを決める。
 
 - 形の検査: 頭の行（MEMO / TOOL / READ）が読めるか、文章の長さ。
-- 中身の検査: 根拠の番号がメモに実在するか、約束に日時があるか。
+- 中身の検査: 根拠の番号がメモに実在するか、約束に日時があるか、書いていないメモを書いたと言っていないか、
+  決まりの例文を写しただけでないか。
 - 表記の検査: 固有名詞の辞書と 1 文字違いの語（「テニス」→「デニス」）、
   日本語に無い簡体字（「之约」の「约」など）。自動では直さず差し戻す。
 """
@@ -12,6 +13,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 import re
 
+from dekimai.guard.memo_claim import claims_memo
 from dekimai.schema import Reply
 
 
@@ -60,6 +62,55 @@ def check_promises_have_when(reply: Reply) -> list[Problem]:
         for p in reply.memo_proposals
         if p.kind == "promise" and not p.when
     ]
+
+
+MEMO_HOW_TO = ('次の行に MEMO: {"kind": "fact", "content": "覚えること"} の形で書いてください'
+               "（約束なら kind は promise で when に年月日）")
+"""メモの行の書き方。「覚えること」のまま写されたら ``check_examples`` が差し戻す。"""
+
+
+def check_memo_claim(reply: Reply, asked: bool, can_save: bool, backed: bool = False,
+                     small_talk: bool = False) -> list[Problem]:
+    """メモに残らないのに「メモしました」と言う返事を差し戻す。
+
+    ``asked``: 手紙がメモを頼んでいるか。``can_save``: この回の ``MEMO:`` の行は保存されるか
+    （頼まれていない手紙と、ページを読んだ回は保存しない）。
+    ``backed``: この手紙でもう書いた（道具の往復の前の回で書いた、作業フォルダにメモのファイルを作った）か。
+
+    頼まれていない手紙で、確かめた根拠の番号を付けて「前にメモしました [m3]」と言うのは、今あるメモの話なので止めない。
+    番号が実在するかは ``check_evidence`` が見る。
+    """
+    if backed or (reply.memo_proposals and can_save) or not claims_memo(reply.text, asked):
+        return []
+    if not asked and reply.evidence:
+        return []
+    if any(e.directive == "MEMO" for e in reply.errors):  # 行はあるが読めない。check_directives が書き方を伝える
+        return []
+    if small_talk:
+        return [Problem("memo_claim", "メモには何も書かれていません。「メモしました」とは書かずに、"
+                                      "相づちや感想を 1〜2 文で自然に返してください")]
+    if can_save and asked:
+        return [Problem("memo_claim", "MEMO: の行が無いので、メモには何も書かれていません。" + MEMO_HOW_TO
+                        + "。約束の日付が分からなければ、メモしたとは書かずに「いつですか」と聞いてください")]
+    if can_save:
+        return [Problem("memo_claim", "MEMO: の行が無いので、メモには何も書かれていません。前からメモにあることなら"
+                        "「メモに書いてあります」と番号を付けて答えてください。これから書くなら、" + MEMO_HOW_TO)]
+    return [Problem("memo_claim", "この返事ではメモに書けません。「メモしました」とは書かずに答えてください。"
+                    "前からメモにあることなら「メモに書いてあります」と番号を付けてください")]
+
+
+EXAMPLE_MARKS: tuple[str, ...] = ("〇〇", "○○")
+EXAMPLE_MEMOS: tuple[str, ...] = ("何を", "覚えること")
+"""決まり（prompts/）と差し戻しの文の例に使っている、穴埋めの言葉。"""
+
+
+def check_examples(reply: Reply, letter_body: str = "") -> list[Problem]:
+    """決まりの例文を、穴埋めのまま写した返事を差し戻す（手紙に同じ言葉があれば止めない）。"""
+    if any(w in reply.text and w not in letter_body for w in EXAMPLE_MARKS):
+        return [Problem("example", "例の「〇〇」がそのまま残っています。手紙への答えを自分の文で書いてください")]
+    if any(p.content.strip() in EXAMPLE_MEMOS for p in reply.memo_proposals):
+        return [Problem("example", "MEMO の content が例のままです。手紙で頼まれた、覚える中身を書いてください")]
+    return []
 
 
 # ---------- 表記の検査 ----------

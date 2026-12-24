@@ -1,6 +1,7 @@
 import unittest
 
 from dekimai.guard.checks import (
+    check_memo_claim,
     check_directives,
     check_evidence,
     check_hanzi,
@@ -10,6 +11,7 @@ from dekimai.guard.checks import (
     check_small_talk,
     check_tool_syntax,
 )
+from dekimai.guard.memo_claim import claims_memo
 from dekimai.schema import parse_reply
 
 
@@ -29,6 +31,34 @@ class DirectiveAndEvidenceTest(unittest.TestCase):
 
     def test_length(self):
         self.assertTrue(check_length(parse_reply("あ" * 401)))
+
+
+class MemoClaimTest(unittest.TestCase):
+    def test_says_it_was_written(self):
+        for text in ("メモしました。", "卓球の約束をメモしました。", "メモしておきました！", "メモしときましたよ。", "メモしといたで。",
+                     "メモに書きました。", "メモに「火曜は休み」と書きました。", "メモに映画を見る約束を書きました。",
+                     "（メモに書きました: 事実: 花屋は水曜が休み）", "約束をメモに追加しました。", "記録しておきました。",
+                     "メモを取りました。", "メモに記録されました。", "書き留めました。"):
+            self.assertTrue(claims_memo(text, asked=False), text)
+
+    def test_promises_count_only_when_asked(self):
+        for text in ("覚えました。", "覚えておきます。", "メモしておきますね。", "メモしとくね。", "メモに書いておきます。"):
+            self.assertTrue(claims_memo(text, asked=True), text)
+            self.assertFalse(claims_memo(text, asked=False), text)
+
+    def test_other_talk_about_memo_is_not_a_claim(self):
+        for text in ("メモしてあります [m3]。", "メモに書いてあるとおり、火曜です。", "まだメモしていません。", "メモしませんでした。",
+                     "メモには書かれていません。", "メモしましたか？", "メモしたことはありません。", "メモしておきましょうか？",
+                     "メモに無いので、兄に手紙を書きました。", "メモを見て、作業フォルダに書きました。",
+                     "いつですか？分かったらメモします。", "「メモしました」とは書きません。", "覚えています。火曜です。", "分かりました。"):
+            self.assertFalse(claims_memo(text, asked=True), text)
+
+    def test_memo_line_backs_the_claim(self):
+        reply = parse_reply('メモしました。\nMEMO: {"kind": "fact", "content": "花屋は水曜が休み"}')
+        self.assertEqual(check_memo_claim(reply, asked=True, can_save=True), [])
+        self.assertEqual(check_memo_claim(reply, asked=True, can_save=False)[0].check, "memo_claim")
+        broken = parse_reply('メモしました。\nMEMO: {"content": "花屋は水曜が休み"}')  # 書き方は directive_memo が伝える
+        self.assertEqual(check_memo_claim(broken, asked=True, can_save=True), [])
 
 
 class NotationTest(unittest.TestCase):

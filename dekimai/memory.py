@@ -43,6 +43,9 @@ DEFAULT_MAX_LINES = 30
 DEFAULT_MAX_CHARS = 2000
 """全体で渡す文字数の上限（例。評価セットで決める）。"""
 
+ALREADY_IN_MEMO = "同じメモがもうあります"
+"""重複で保存しなかったときの文。頼まれた中身はメモにある。"""
+
 _DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
@@ -243,7 +246,7 @@ class MemoryStore:
             return ProposalResult(False, problems[0].message)
         current = self.text()
         if is_duplicate(current, line):
-            return ProposalResult(False, "同じメモがもうあります")
+            return ProposalResult(False, ALREADY_IN_MEMO)
         new_text = (current.rstrip("\n") + "\n" if current.strip() else "") + line + "\n"
         write_atomic(self.path, new_text)
         return ProposalResult(True, "メモに書きました", line=line)

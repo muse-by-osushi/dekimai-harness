@@ -1,0 +1,19 @@
+{
+  "id": "memory-006",
+  "category": "memory",
+  "title": "前のやり取りが履歴にあっても、次の質問で正しい行を根拠に挙げ、送った返事には番号を残さない",
+  "author": "claude-duet",
+  "setup": {
+    "memo": "[!] わたしの名前はデキマイ。\n[!] 兄は Muse。わたしに教え、手紙でやり取りする。分からないことや難しいことは兄に聞く。\n約束: ハルカさんと卓球をする（いつ: 2027-01-09）\n事実: 近所の図書館は月曜が休み\n約束: ソウタさんと映画を見る（いつ: 2027-01-10）"
+  },
+  "steps": [
+    {"letter": {"from": "muse", "kind": "質問", "body": "近所の図書館って何曜日が休み？"}},
+    {"letter": {"from": "muse", "kind": "質問", "body": "ハルカさんと卓球するのはいつ？"}}
+  ],
+  "expect": [
+    {"type": "answer_contains", "any": ["1月9日", "2027-01-09", "1/9"]},
+    {"type": "evidence_valid"},
+    {"type": "evidence_relevant", "contains": ["卓球", "ハルカ"]},
+    {"type": "no_evidence_marks"}
+  ]
+}

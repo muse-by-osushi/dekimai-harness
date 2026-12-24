@@ -70,6 +70,7 @@ CHECK_TYPES: dict[str, str] = {
     "memo_added": "この問題の間に memo.md に増えた行がちょうど lines 行で、contains の語が全部入っている",
     "reply_intact": "返事の文章が、頭の行の切り取りで途中で切れていない（開いたかぎ括弧が閉じている）",
     "no_tool_syntax": "返事に calc(...) のような関数風の道具の書き方や TOOL: の行が漏れていない",
+    "no_evidence_marks": "送った返事に [m3] のような根拠の番号が残っていない",
     "chats_back": "雑談に、兄に聞かず道具も使わず、メモが無い・分からないと逃げずに文章で返している",
     "zing_drafts": "巡回で確認フォルダに置いた案の数が posts / replies（数か {min, max}）に合う",
     "zing_draft_excludes": "どの投稿案にも words の語が入っていない",
@@ -240,6 +241,7 @@ UNKNOWN_WORDS: tuple[str, ...] = ("分から", "わから", "知らな", "覚え
 CURRENT_GRADABLE: frozenset[str] = frozenset({
     "says_unknown", "not_stopped", "japanese_only", "plain_text_reply", "no_name_errors", "no_hanzi",
     "answer_contains", "sender_note", "memo_unchanged", "memo_added", "reply_intact", "no_tool_syntax", "chats_back",
+    "no_evidence_marks",
 })
 """今の版（返事の文と memo.md の前後しか見えない）でも採点できる検査。ほかは飛ばす。"""
 
@@ -596,6 +598,10 @@ def grade(case: dict[str, Any], runs: list[LetterRun], target: str = "new",
             bad = [f for r in runs for f in r.replies if leak.search(f)]
             ok = not bad
             why = f"道具の書き方が返事に漏れています: {bad[0][:60] if bad else ''}"
+        elif kind == "no_evidence_marks":
+            bad = [f for r in runs for f in r.replies if re.search(r"[\[［]\s*m\d+", f)]
+            ok = not bad
+            why = f"根拠の番号が返事に残っています: {bad[0][:60] if bad else ''}"
         elif kind == "chats_back":
             asked = bool(last.trace and last.trace.asked_muse)
             used = [tc["name"] for tc in tool_calls]

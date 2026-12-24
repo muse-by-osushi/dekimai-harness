@@ -17,6 +17,7 @@
    そうでなければ、依頼には受付の返事を置き、タスクを作る。
 3. 作業モード: 文脈組み立て → 呼び出し → 打ち切り → 文章と頭の行に分ける → 修復 → 検査 → 差し戻し。
    手紙の種類（質問・依頼・雑談）に関係なく、作業モードで道具を動かす（窓口モードは受付の文だけ）。
+   根拠の番号が実在しない返事、メモの行を書かずに「メモしました」と言う返事も差し戻す。
    ``calc(expression="…")`` のような関数風の書き方も TOOL の行に直して動かし、直せなければ差し戻す。
    何も聞かず何も頼まない雑談には道具を見せず、メモや兄に逃げた返事は差し戻す。
 4. 返事が ``READ: <URL>`` なら、見張りがページを取り（1 通 1 ページまで、手紙に書かれた URL だけ）、
@@ -24,7 +25,8 @@
 5. ``MEMO:`` の行は、手紙がメモを頼んでいるときだけ、検査（日時、表記、重複）を通して保存する。
 6. ``TOOL:`` の行は、見せた道具だけを道具係に渡す。消すなど取り返しのつかない道具は確認待ちに回る。
    道具の結果をタスクの経過に足して、もう一度呼ぶ（往復の上限は ``max_tool_rounds``）。
-7. 検査を通った返事だけを郵便受けに置き（一時ファイルを経由する）、手紙を done/ に移す。
+7. 検査を通った返事だけを、確かめ終わった根拠の番号（``[m3]``）を消して郵便受けに置き（一時ファイルを経由する）、
+   手紙を done/ に移す。番号の付いた文は控えに残し、次からの会話の履歴に使う。
 
 モデルを呼べなかったとき（Ollama が止まっているなど）は、手紙を in/ に残したまま見回りを終える。
 次の見回りでもう一度処理する。タスクは 1 通に 1 件のまま使い回し、兄の答えを待っていたタスクは待ちに戻す。
@@ -53,26 +55,30 @@ from dekimai.config import Mode, ModelConfig, Settings, load_model_config
 from dekimai.context import ContextBuilder, ContextOverflowError, history_from_letters
 from dekimai.guard.checks import (
     GIVE_UP_ANSWER,
+    MEMO_HOW_TO,
     Problem,
     check_directives,
     check_evidence,
+    check_examples,
     check_hanzi,
     check_length,
+    check_memo_claim,
     check_names,
     check_promises_have_when,
     check_small_talk,
     check_tool_syntax,
     retry_message,
 )
+from dekimai.guard.memo_claim import claims_memo
 from dekimai.guard.repair import RepairingLoader, bare_expression, call_directives, fenced_directives
 from dekimai.guard.stop import RETRY_AFTER_STOP_INSTRUCTION
 from dekimai.lock import watcher_lock
 from dekimai.log import CallLog, CallRecord
 from dekimai.mailbox import Letter, LetterFormatError, Mailbox, signature_mismatch, write_atomic
-from dekimai.memory import MemoryStore
+from dekimai.memory import ALREADY_IN_MEMO, MemoryStore
 from dekimai.reader import BlockedURLError, LetterReadBudget, Page, ReadLimitError, fetch_page
 from dekimai.scheduler import Job, due_jobs, morning_summary_body, parse_hhmm
-from dekimai.schema import Reply, ToolCall, parse_reply
+from dekimai.schema import Reply, ToolCall, parse_reply, strip_evidence
 from dekimai.tasks import Task, TaskState, TaskTable
 from dekimai.tools import ToolContext, ToolResult, all_tools, get_tool, render_tools, select_tools, tool_score
 from dekimai.tools.delete_file import asks_delete
@@ -85,6 +91,13 @@ TASK_KINDS: tuple[str, ...] = ("依頼",)
 """受付の返事を先に置く手紙の種類。"""
 MEMO_REQUEST_WORDS: tuple[str, ...] = ("メモ", "覚え", "記録", "記憶", "忘れないで")
 """手紙がメモを頼んでいるかを見る言葉（``memo_only_when_asked`` のとき）。"""
+
+_MEMO_REQUEST_RE = re.compile(
+    r"(?:メモ|記録|記憶|覚え)(?:(?!教え)[^。！!？?\n]){0,12}?(?:とい|とっ|てお[いこ]|と?て)(?:て)?(?:ほし|欲し|や|な|ね|ちょうだい|くれ|くだ|もら[えい]|[\s。！!]*$)"
+    r"|メモ(?:よろ|頼|たの)|忘れないで")
+"""メモを頼む言い方（「メモしといて」「覚えておいてほしい」など）。"""
+_MEMO_PAST_RE = re.compile(r"くれて|くれた|もらって|ありがと")
+"""もうしてもらったことへの言い方。"""
 
 RECEIPT_TEXT = "受け取りました。これから取りかかります。"
 MUST_USE_TOOLS: dict[str, str] = {
@@ -255,9 +268,37 @@ def asks_memo(text: str) -> bool:
     return any(w in text for w in MEMO_REQUEST_WORDS)
 
 
+def requests_memo(letter: Letter) -> bool:
+    """手紙が、これからメモすることを頼んでいるか。
+
+    ``asks_memo`` は言葉があるかだけを見る。こちらは「前にメモしてくれてたっけ？」「メモしてくれてありがとう」の
+    ように、もうあるメモの話をしている文を外す。
+    """
+    about = [s for s in re.split(r"(?<=[。！!？?\n])", letter.body) if asks_memo(s) and not _MEMO_PAST_RE.search(s)]
+    if any(_MEMO_REQUEST_RE.search(s) for s in about):
+        return True
+    return is_request(letter) and any(not any(w in s for w in QUESTION_MARKS) for s in about)
+
+
+def _asks_memo_besides_file(body: str) -> bool:
+    """作業フォルダの仕事とは別に、メモも頼んでいるか（「a.md を作って、約束もメモして」）。"""
+    clauses = re.split(r"[。！!\n]|(?<=[てで])、", body)
+    return any("作業フォルダ" not in c and re.search(r"(?:メモ|記録|記憶)し|覚え|忘れないで", c) for c in clauses)
+
+
 def task_title(letter: Letter, limit: int = 40) -> str:
     first = next((ln.strip() for ln in letter.body.splitlines() if ln.strip()), letter.kind)
     return first if len(first) <= limit else first[: limit - 1] + "…"
+
+
+def _memo_backed(reply: Reply, letter: Letter, trace: LetterTrace) -> bool:
+    """「メモしました」が本当か。この手紙で書いた（同じメモがもうあった）か、作業フォルダにメモのファイルを書いたか。"""
+    if any(r["saved"] or r["why"] == ALREADY_IN_MEMO for r in trace.memo_results):
+        return True
+    tools = ("memo_propose",) if _asks_memo_besides_file(letter.body) else ("memo_propose", "write_file")
+    if any(c.name in tools for c in reply.tool_calls):
+        return True
+    return any(c["name"] in tools and (c["ok"] or c["error"] == ALREADY_IN_MEMO) for c in trace.tool_calls)
 
 
 def promises_on(memo_text: str, day: date) -> list[str]:
@@ -406,13 +447,14 @@ class Watcher:
                 self.tasks.restore(before)
             raise
 
-        text = outcome.text.strip()
+        cited = outcome.text.strip()
         if trace.sender_note:
-            text = f"（注記: {trace.sender_note}）\n{text}"
+            cited = f"（注記: {trace.sender_note}）\n{cited}"
+        text = strip_evidence(cited)
         trace.final_text = text
         trace.final_state = outcome.state.value
         if outcome.send_reply:
-            self._send(reply_target, text, kind="返事")
+            self._send(reply_target, text, kind="返事", cited=cited)
         self.tasks.move(task.id, outcome.state, waiting_for=outcome.waiting_for)
         self._append_notes(task.id, f"{letter.id} の手紙を処理: {outcome.state.value}")
         self._say(f"{letter.id}: {outcome.state.value}（タスク {task.id}）")
@@ -449,7 +491,7 @@ class Watcher:
         tools_text = SMALL_TALK_NOTE if small_talk else ("" if native else render_tools(tools))
         openai_tools = ([t.as_openai_tool() for t in tools] or None) if native else None
         shown = {t.name for t in tools}
-        history = history_from_letters(self.mailbox.done_letters(), self.mailbox.sent_letters())
+        history = history_from_letters(self.mailbox.done_letters(), self.mailbox.replies_with_evidence())
         ctx = ToolContext(settings=s, memory=self.memory, task_id=task.id, letter_id=letter.id, mailbox=self.mailbox)
         runner = ToolRunner(ctx, self.confirm, max_rounds=s.max_tool_rounds)
         read_budget = LetterReadBudget()
@@ -470,7 +512,7 @@ class Watcher:
                 )
             except ContextOverflowError:
                 return Outcome(OVERFLOW_ANSWER, TaskState.STOPPED)
-            reply = self._call_checked(built, trace, task.id, page, memo_allowed, openai_tools,
+            reply = self._call_checked(built, letter, trace, task.id, page, memo_allowed, openai_tools,
                                        small_talk=small_talk)
             if reply is None:
                 trace.gave_up = True
@@ -482,7 +524,7 @@ class Watcher:
                 trace.retries += 1
                 nudged = replace(built, messages=[*built.messages, {"role": "assistant", "content": reply.text},
                                                   {"role": "user", "content": READ_NUDGE.format(url=letter_urls[0])}])
-                again = self._call_checked(nudged, trace, task.id, page, memo_allowed, openai_tools,
+                again = self._call_checked(nudged, letter, trace, task.id, page, memo_allowed, openai_tools,
                                              small_talk=small_talk)
                 if again is not None:
                     reply = again
@@ -499,7 +541,7 @@ class Watcher:
                          else FILE_NUDGE.format(files="、".join(files[:3])))
                 nudged = replace(built, messages=[*built.messages, {"role": "assistant", "content": reply.text},
                                                   {"role": "user", "content": nudge}])
-                again = self._call_checked(nudged, trace, task.id, page, memo_allowed, openai_tools,
+                again = self._call_checked(nudged, letter, trace, task.id, page, memo_allowed, openai_tools,
                                              small_talk=small_talk)
                 if again is not None:
                     reply = again
@@ -581,6 +623,7 @@ class Watcher:
     def _call_checked(
         self,
         built: Any,
+        letter: Letter,
         trace: LetterTrace,
         task_id: str | None,
         page: Page | None,
@@ -608,7 +651,7 @@ class Watcher:
             reply = parse_reply(raw, json_loader=loader)
             problems: list[Problem] = []
             if not result.stopped_by:
-                problems = self._check(reply, built.memo_ids, memo_allowed, small_talk)
+                problems = self._check(reply, built.memo_ids, memo_allowed, letter, trace, page, small_talk)
             self._log(mode, task_id, messages, raw, loader.applied, problems, retries, result, page)
             trace.calls.append(CallTrace(
                 stopped_by=result.stopped_by.value if result.stopped_by else None,
@@ -639,22 +682,26 @@ class Watcher:
             trace.calls[-1].accepted = True
             return reply
 
-    def _check(self, reply: Reply, memo_ids: list[str], memo_allowed: bool,
-               small_talk: bool = False) -> list[Problem]:
+    def _check(self, reply: Reply, memo_ids: list[str], memo_allowed: bool, letter: Letter, trace: LetterTrace,
+               page: Page | None, small_talk: bool = False) -> list[Problem]:
         problems = check_directives(reply)
         problems += check_tool_syntax(reply.text, TOOL_PARAMS)
         if small_talk:
             problems += check_small_talk(reply)
-        if not reply.text.strip() and not (reply.read_urls or reply.tool_calls or reply.memo_proposals):
+        if not strip_evidence(reply.text) and not (reply.read_urls or reply.tool_calls or reply.memo_proposals):
             problems.append(Problem("empty", "返事が空です。兄への返事を文章で書いてください"))
         problems += check_length(reply)
+        problems += check_examples(reply, letter.body)
+        claim = check_memo_claim(reply, asked=requests_memo(letter), can_save=memo_allowed and page is None,
+                                 backed=_memo_backed(reply, letter, trace), small_talk=small_talk)
+        problems += claim
         evidence = check_evidence(reply, memo_ids)
         if evidence and memo_allowed and not reply.memo_proposals:
             # メモを頼まれた手紙で、まだ無い番号（これから書くメモのつもり）を書いたとき。
             # 番号だけを差し戻すと、関係のない今ある番号に付け替えてしまうので、書き方まで伝える。
-            evidence = [Problem("evidence", evidence[0].message + "。これから書くメモには番号を付けません。"
-                                "番号を消し、次の行に MEMO: {\"kind\": \"fact\", \"content\": \"覚えること\"} の形で書いてください"
-                                "（約束なら kind は promise で when に年月日）")]
+            how_to = "" if claim else "、" + MEMO_HOW_TO  # メモの書き方は 1 回だけ伝える
+            evidence = [Problem("evidence", evidence[0].message + "。これから書くメモには番号を付けません。番号を消し"
+                                + (how_to or "てください"))]
         problems += evidence
         if memo_allowed:
             problems += check_promises_have_when(reply)
@@ -791,14 +838,15 @@ class Watcher:
             try:
                 built = self.builder.build_with_report(letter, "madoguchi")
                 result = self.caller.chat(built.messages, "madoguchi", **self.call_options)
-                candidate = parse_reply(result.text).text.strip()
-                if candidate and not result.stopped_by and not check_hanzi(candidate):
+                candidate = strip_evidence(parse_reply(result.text).text)
+                if (candidate and not result.stopped_by and not check_hanzi(candidate)
+                        and not claims_memo(candidate, asked=False)):  # 受付ではまだ何も書いていない
                     text = candidate
             except (ContextOverflowError, CallerError):
                 pass
         self._send(letter, text, kind="受付")
 
-    def _send(self, to_letter: Letter, body: str, kind: str) -> Letter:
+    def _send(self, to_letter: Letter, body: str, kind: str, cited: str | None = None) -> Letter:
         reply = Letter(
             id=self.mailbox.next_id(),
             sender="dekimai",
@@ -808,7 +856,7 @@ class Watcher:
             body=body,
             reply_to=to_letter.id,
         )
-        self.mailbox.send(reply)
+        self.mailbox.send(reply, cited)
         return reply
 
     def _send_new(self, to: str, body: str, kind: str) -> Letter:

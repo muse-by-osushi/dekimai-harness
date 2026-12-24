@@ -6,7 +6,8 @@
 - ``MEMO: {...}``  メモへの書き込みの提案（JSON 1 行）。暫定版の「MEMO:」を引き継ぐ
 - ``TOOL: {...}``  道具の呼び出し（JSON 1 行）
 - ``READ: <URL>``  ページを読む（読む手）
-- ``[m12]`` のように、文章の中に根拠のメモ番号（memo.md の行番号）を角括弧で書く
+- ``[m12]`` のように、文章の中に根拠のメモ番号（memo.md の行番号）を角括弧で書く。
+  番号はハーネスが確かめるためのもので、返事を送るときに消す（``strip_evidence``）
 
 例::
 
@@ -75,7 +76,28 @@ class Reply:
 
 
 _DIRECTIVE_RE = re.compile(r"^\s*(MEMO|TOOL|READ)\s*[:：]\s*(.*)$")
-_EVIDENCE_RE = re.compile(r"\[(m\d+)\]")
+_CITE = r"[\[［]\s*m\d+(?:\s*[,、，・]\s*m\d+)*\s*[\]］]"
+"""根拠の番号。``[m3]`` のほか、``[m3, m5]`` のようにまとめた書き方と全角の角括弧も読む。"""
+_EVIDENCE_RE = re.compile(_CITE)
+_CITES_RE = re.compile(rf"{_CITE}(?:[ \t]*(?:[、,，とや][ \t]*)?{_CITE})*")
+_ONE = r"\[m0\]"
+"""並んだ番号は、消す前に 1 つの印にまとめる（同じ番号が延々と続く返事でも、探すのに時間をかけないため）。"""
+_CODE_RE = re.compile(r"(```.*?```|`[^`\n]*`)", re.S)
+
+_PARTICLE = (r"(?=に(?:よ|書|あ|は|も|、|記|残)|の(?!で|ど)|を|は(?!い)|が(?!ん)|も(?:、|あ)|から(?:、|わ|分|読)"
+             r"|より、|で(?:す|し|は|も|、)|と(?:、|あ|書|い))")
+"""番号を名詞のように使っているとき（「[m3] によると」「根拠は [m3] です」）に、後ろに続く言葉。"""
+_STRIP_RULES: tuple[tuple[re.Pattern[str], str], ...] = tuple((re.compile(p, re.M), r) for p, r in (
+    # 「（[m3]）」「（根拠: [m3]）」は括弧ごと消す
+    (rf"[ \t]*[（(][ \t]*(?:根拠|出典|参照|メモ)?(?:の?番号)?[ \t]*[:：]?[ \t]*{_ONE}[ \t]*[）)]", ""),
+    # 「メモの [m3] によると」→「メモによると」
+    (rf"[ \t]*の[ \t]*{_ONE}[ \t]*{_PARTICLE}", ""),
+    # 「[m3] によると」「根拠は [m3] です」→ 番号を「メモ」に置き換える
+    (rf"(^|[。！？!?「、はがをに])[ \t]*{_ONE}[ \t]*{_PARTICLE}", r"\1メモ"),
+    # 箇条書きの頭の番号は、印の後ろの空白を残して消す
+    (rf"(^[ \t]*(?:[-*・]|\d+[.)])[ \t]+){_ONE}[ \t]*", r"\1"),
+    (rf"[ \t]*{_ONE}[ \t]*", ""),
+))
 
 
 def split_reply(raw: str) -> tuple[str, dict[str, list[str]]]:
@@ -91,6 +113,26 @@ def split_reply(raw: str) -> tuple[str, dict[str, list[str]]]:
     return "\n".join(text_lines).strip(), directives
 
 
+def find_evidence(text: str) -> list[str]:
+    """文章に書かれた根拠の番号（``m3`` の形）を、出てくる順に返す。"""
+    return [n for cite in _EVIDENCE_RE.findall(text) for n in re.findall(r"m\d+", cite)]
+
+
+def strip_evidence(text: str) -> str:
+    """確かめ終わった根拠の番号を、送る文から消す。コード（`` ` `` で囲んだ所）の中は変えない。
+
+    番号を名詞のように使った文は、消すと読めなくなるので「メモ」に置き換える（「[m3] によると」→「メモによると」）。
+    """
+    if not _EVIDENCE_RE.search(text):
+        return text
+    parts = _CODE_RE.split(text)
+    for i in range(0, len(parts), 2):  # 奇数番目はコード
+        parts[i] = _CITES_RE.sub("[m0]", parts[i])
+        for pattern, repl in _STRIP_RULES:
+            parts[i] = pattern.sub(repl, parts[i])
+    return "".join(parts).strip()
+
+
 def parse_reply(raw: str, json_loader: Any = None) -> Reply:
     """生の出力を読む。
 
@@ -100,7 +142,7 @@ def parse_reply(raw: str, json_loader: Any = None) -> Reply:
     load = json_loader or json.loads
     text, directives = split_reply(raw)
     reply = Reply(text=text, raw_directives=directives)
-    reply.evidence = _EVIDENCE_RE.findall(text)
+    reply.evidence = find_evidence(text)
 
     for body in directives["MEMO"]:
         obj = _load(load, body)

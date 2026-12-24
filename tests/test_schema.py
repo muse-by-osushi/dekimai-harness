@@ -1,7 +1,8 @@
+import time
 import unittest
 
 from dekimai.guard.repair import RepairingLoader
-from dekimai.schema import parse_reply
+from dekimai.schema import find_evidence, parse_reply, strip_evidence
 
 
 class ParseReplyTest(unittest.TestCase):
@@ -37,6 +38,34 @@ class ParseReplyTest(unittest.TestCase):
         r = parse_reply("TOOL: calc 1+1")
         self.assertEqual(len(r.errors), 1)
         self.assertEqual(r.errors[0].directive, "TOOL")
+
+
+class StripEvidenceTest(unittest.TestCase):
+    def test_removed_so_that_the_sentence_still_reads(self):
+        for text, want in (
+            ("日曜日です [m12]。", "日曜日です。"),
+            ("1月10日 [m3] です。", "1月10日です。"),
+            ("火曜です [m3][m5]。", "火曜です。"),
+            ("火曜です [m3, m5]。", "火曜です。"),
+            ("火曜です［m3］。", "火曜です。"),
+            ("火曜です（根拠: [m3]、[m5]）。", "火曜です。"),
+            ("[m3] によると、火曜です。", "メモによると、火曜です。"),
+            ("メモの [m3] によると、火曜です。", "メモによると、火曜です。"),
+            ("根拠は [m3] と [m5] です。", "根拠はメモです。"),
+            ("- [m3] 図書館は月曜\n- [m4] パン屋は火曜", "- 図書館は月曜\n- パン屋は火曜"),
+            ("`a[m3]` と書きます [m4]。", "`a[m3]` と書きます。"),
+            ("番号の無い文です。", "番号の無い文です。"),
+            ("[m3]", ""),
+        ):
+            self.assertEqual(strip_evidence(text), want)
+
+    def test_long_repeats_do_not_hang(self):
+        start = time.monotonic()
+        self.assertEqual(strip_evidence("火曜です" + " [m3]" * 500 + "。"), "火曜です。")
+        self.assertLess(time.monotonic() - start, 1.0)
+
+    def test_grouped_numbers_are_all_checked(self):
+        self.assertEqual(find_evidence("火曜です [m3, m5]。水曜です [m7]。"), ["m3", "m5", "m7"])
 
 
 if __name__ == "__main__":

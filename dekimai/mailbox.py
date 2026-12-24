@@ -246,12 +246,40 @@ class Mailbox:
         """デキマイが置いた返事（out/）。"""
         return self._letters_in(self.out_dir)
 
+    @property
+    def cited_dir(self) -> Path:
+        """根拠の番号を消す前の返事の控え（``out/.cited/<番号>.md``）。兄の読む手紙ではない。"""
+        return self.out_dir / ".cited"
+
+    def replies_with_evidence(self) -> list[Letter]:
+        """デキマイが置いた返事を、根拠の番号が付いたままの文で返す（会話の履歴に使う）。
+
+        番号の無い返事ばかりが履歴に並ぶと、モデルがそれをまねて根拠を書かなくなる恐れがあるため。
+        控えが無い返事（番号の無かったもの、前の版が送ったもの）は、送った文のまま。
+        """
+        letters = self.sent_letters()
+        for letter in letters:
+            path = self.cited_dir / f"{letter.id}.md"
+            try:
+                letter.body = path.read_text(encoding="utf-8").strip("\n")
+            except (OSError, UnicodeDecodeError):
+                continue
+        return letters
+
     def find_done(self, letter_id: str) -> Letter | None:
         """読み終えた手紙を番号で探す。"""
         return next((x for x in self.done_letters() if x.id == letter_id), None)
 
-    def send(self, letter: Letter) -> Path:
-        """返事を out/ に置く（一時ファイルを経由する）。"""
+    def send(self, letter: Letter, cited: str | None = None) -> Path:
+        """返事を out/ に置く（一時ファイルを経由する）。
+
+        ``cited`` は根拠の番号を消す前の文。送る文と違えば控えを残す。
+        """
+        copy = self.cited_dir / f"{letter.id}.md"
+        if cited is not None and cited != letter.body:
+            write_atomic(copy, cited + "\n")
+        else:
+            copy.unlink(missing_ok=True)  # out/ を片付けて同じ番号がまた使われたとき、前の返事の控えを残さない
         path = self.out_dir / f"{letter.id}-{letter.sender}-to-{letter.to}{LETTER_SUFFIX}"
         write_atomic(path, format_letter(letter))
         letter.path = path

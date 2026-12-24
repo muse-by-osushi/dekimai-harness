@@ -10,6 +10,7 @@ from datetime import datetime
 from typing import Any
 
 from dekimai.mailbox import Letter
+from dekimai.schema import strip_evidence
 from dekimai.tools import Permission, Tool, ToolContext, ToolResult
 
 QUESTION_HEAD = "兄に聞きたいことがあります。"
@@ -20,7 +21,7 @@ def _run(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
 
     兄は ``reply_to`` にこの手紙の番号を書いて答える。答えが届いたら見張りがタスクを再開する。
     """
-    question = str(args.get("question", "")).strip()
+    question = strip_evidence(str(args.get("question", ""))).strip()
     if not question:
         return ToolResult(ok=False, error="question が空です")
     if ctx.mailbox is None:

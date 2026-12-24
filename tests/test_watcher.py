@@ -21,7 +21,7 @@ from dekimai.lock import LOCK_NAME, watcher_lock
 from dekimai.mailbox import Letter, format_letter, parse_letter, write_atomic
 from dekimai.reader import BlockedURLError, Page, fetch_page
 from dekimai.tasks import TaskState
-from dekimai.watcher import RECEIPT_TEXT, WAITING_MODEL, Watcher, asks_memo, promises_on
+from dekimai.watcher import RECEIPT_TEXT, WAITING_MODEL, Watcher, asks_memo, promises_on, requests_memo
 
 REPO = Path(__file__).resolve().parent.parent
 QWEN = load_model_config(REPO / "models" / "qwen3.5-4b.toml")
@@ -229,6 +229,175 @@ class LetterFlowTest(WatcherTestBase):
         self.assertTrue(asks_memo("忘れないようにメモして"))
         self.assertTrue(asks_memo("覚えておいて"))
         self.assertFalse(asks_memo("作業フォルダに shopping.md を作って"))
+
+
+class MemoClaimFlowTest(WatcherTestBase):
+    """メモの行を書かずに「メモしました」と言う返事は、そのまま送らない。"""
+
+    LINE = 'MEMO: {"kind": "promise", "content": "ミナトさんとスケートに行く", "when": "2027-02-07"}'
+    BODY = "2027-02-07 にミナトさんとスケートに行く約束、メモしといて。"
+
+    def test_claim_without_memo_line_is_sent_back(self):
+        # 番号が実在しても（m3 は映画の約束）、書いていなければ差し戻す
+        for first in ("スケートの約束をメモしました。", "日曜です [m3] にスケートの約束をメモしました。", "覚えておきます。"):
+            with self.subTest(first):
+                self.memo_path.write_text(MEMO, encoding="utf-8")
+                caller = FakeCaller(first, f"メモしました。\n{self.LINE}")
+                w = self.watcher(caller)
+                letter = self.post(self.BODY, kind="依頼")
+                w.run_once()
+                self.assertEqual(w.traces[-1].calls[0].problems, ["memo_claim"])
+                self.assertIn("MEMO:", caller.calls[1]["messages"][-1]["content"])
+                self.assertIn("スケート", self.memo_path.read_text(encoding="utf-8"))
+                self.assertIn("メモに書きました", self.replies_to(letter.id)[0].body)
+
+    def test_claim_and_wrong_number_explains_memo_line_once(self):
+        caller = FakeCaller("スケートの約束をメモしました [m9]。", f"メモしました。\n{self.LINE}")
+        w = self.watcher(caller)
+        self.post(self.BODY, kind="依頼")
+        w.run_once()
+        self.assertEqual(w.traces[-1].calls[0].problems, ["memo_claim", "evidence"])
+        self.assertEqual(caller.calls[1]["messages"][-1]["content"].count("MEMO: {"), 1)
+
+    def test_never_writing_gives_up_instead_of_lying(self):
+        w = self.watcher(FakeCaller("メモしました。", "はい、メモしました。", "メモに書きました。"))
+        letter = self.post(self.BODY, kind="依頼")
+        w.run_once()
+        self.assertEqual(self.replies_to(letter.id)[0].body, GIVE_UP_ANSWER)
+        self.assertEqual(self.memo_path.read_text(encoding="utf-8"), MEMO)
+
+    def test_existing_memo_answers_are_not_sent_back(self):
+        for body, answer in (
+            ("図書館の休み、前にメモしてくれてたっけ？", "はい、月曜が休みとメモしてあります [m2]。"),
+            ("図書館の休み、前にメモしてくれてたっけ？", "はい、前にメモしました [m2]。月曜です。"),
+            ("図書館の休みは？", "メモに書いてあります。月曜です [m2]。"),
+            ("いつもメモしてくれてありがとう。", "どういたしまして。またいつでもメモします。"),
+            ("ミナトさんとスケートに行く約束をメモしといて。", "いつですか？日付が分かったらメモします。"),
+        ):
+            with self.subTest(answer):
+                caller = FakeCaller(answer)
+                self.watcher(caller).handle_letter(self.post(body))
+                self.assertEqual(len(caller.calls), 1)
+
+    def test_same_memo_already_there_is_ok(self):
+        line = 'MEMO: {"kind": "fact", "content": "近所の図書館は月曜が休み"}'
+        caller = FakeCaller(f"メモしました。\n{line}")
+        w = self.watcher(caller)
+        letter = self.post("図書館は月曜が休みとメモして", kind="依頼")
+        w.run_once()
+        self.assertEqual(len(caller.calls), 1)
+        self.assertIn("同じメモがもうあります", self.replies_to(letter.id)[0].body)
+
+    def test_memo_written_before_tool_round_counts(self):
+        caller = FakeCaller(self.LINE + '\nTOOL: {"name": "calc", "arguments": {"expression": "3*400"}}',
+                            "1200 円です。約束もメモしました。")
+        w = self.watcher(caller)
+        letter = self.post(self.BODY + "あと、400円の3人分の合計を計算して。", kind="依頼")
+        w.run_once()
+        self.assertEqual(len(caller.calls), 2)
+        self.assertIn("メモしました", self.replies_to(letter.id)[0].body)
+
+    def test_file_in_workspace_counts_only_for_that_file(self):
+        tool = 'TOOL: {"name": "write_file", "arguments": {"path": "shopping.md", "content": "牛乳"}}'
+        caller = FakeCaller(tool, "買い物メモを書きました。")
+        w = self.watcher(caller)
+        self.post("作業フォルダに買い物メモを作って、「牛乳」と書いて。", kind="依頼")
+        w.run_once()
+        self.assertEqual(len(caller.calls), 2)
+        # ファイルとは別に約束も頼まれていたら、ファイルを作っただけでは足りない
+        caller = FakeCaller(tool, "ファイルを作り、約束もメモしました。", f"約束もメモしました。\n{self.LINE}")
+        w = self.watcher(caller)
+        self.post("作業フォルダに shopping.md を作って、2027-02-07 のスケートの約束もメモして。", kind="依頼")
+        w.run_once()
+        self.assertEqual(w.traces[-1].calls[1].problems, ["memo_claim"])
+        self.assertIn("スケート", self.memo_path.read_text(encoding="utf-8"))
+
+    def test_claim_when_memo_cannot_be_saved(self):
+        # 頼まれていない手紙では、MEMO の行があっても保存しないので「メモしました」はうそになる
+        caller = FakeCaller('メモしました。\nMEMO: {"kind": "fact", "content": "花屋は水曜が休み"}', "そうなんですね。")
+        w = self.watcher(caller)
+        letter = self.post("花屋は水曜が休みなんやって。")
+        w.run_once()
+        self.assertEqual(w.traces[-1].calls[0].problems, ["memo_claim"])
+        self.assertEqual(self.replies_to(letter.id)[0].body, "そうなんですね。")
+        url = "https://example.com/note"
+        caller = FakeCaller(f"READ: {url}", f"読んでメモしました。\n{self.LINE}", "スケートの話でした。")
+        w = self.watcher(caller, fetcher=no_net_fetcher({url: "<p>スケートの日記</p>"}))
+        letter = self.post(f"このページを読んでメモして。 {url}", kind="依頼")
+        w.run_once()
+        self.assertEqual(self.replies_to(letter.id)[0].body, "スケートの話でした。")
+
+    def test_copied_example_is_sent_back(self):
+        caller = FakeCaller("〇〇です [m2]。", "月曜です [m2]。")
+        w = self.watcher(caller)
+        self.post("図書館の休みは？")
+        w.run_once()
+        self.assertEqual(w.traces[-1].calls[0].problems, ["example"])
+        caller = FakeCaller('メモしました。\nMEMO: {"kind": "fact", "content": "覚えること"}', f"メモしました。\n{self.LINE}")
+        w = self.watcher(caller)
+        self.post(self.BODY, kind="依頼")
+        w.run_once()
+        self.assertEqual(w.traces[-1].calls[0].problems, ["example"])
+        self.assertNotIn("覚えること", self.memo_path.read_text(encoding="utf-8"))
+
+    def test_requests_memo(self):
+        def asks(body):
+            return requests_memo(Letter("1", "muse", "dekimai", "質問", "x", body))
+
+        for body in ("映画の約束をメモしといて。", "花屋は水曜が休みだと覚えておいて。", "覚えておいてほしいんやけど、花屋は水曜が休み",
+                     "ありがとう。花屋は水曜が休みとメモして。", "忘れないで。明日は歯医者"):
+            self.assertTrue(asks(body), body)
+        for body in ("前にメモしてくれてたっけ？", "メモしてくれてありがとう", "映画の日、覚えてる？", "メモしてある？",
+                     "メモに書いてあることを教えて。", "図書館の休みは？"):
+            self.assertFalse(asks(body), body)
+
+
+class EvidenceStripFlowTest(WatcherTestBase):
+    """根拠の番号は確かめてから消して送り、記録と履歴には残す。"""
+
+    def test_number_is_removed_from_letter_but_kept_for_trace_and_history(self):
+        caller = FakeCaller("月曜です [m2]。", "1月10日です [m3]。")
+        w = self.watcher(caller)
+        first = self.post("図書館の休みは？")
+        w.run_once()
+        self.assertEqual(self.replies_to(first.id)[0].body, "月曜です。")
+        self.assertEqual(w.traces[-1].final_evidence, ["m2"])
+        second = self.post("映画はいつ？")
+        w = self.watcher(caller)  # 再起動しても履歴は番号つき
+        w.run_once()
+        self.assertIn("月曜です [m2]。", [m["content"] for m in caller.calls[1]["messages"]])
+        self.assertEqual(self.replies_to(second.id)[0].body, "1月10日です。")
+        self.assertEqual(len(self.sent()), 2)  # 控えは手紙として数えない
+
+    def test_old_reply_without_copy_is_used_as_is(self):
+        first = self.post("図書館の休みは？")
+        w = self.watcher(FakeCaller("月曜やで。"))
+        w.run_once()
+        self.assertFalse(w.mailbox.cited_dir.exists())
+        self.assertEqual([x.body for x in w.mailbox.replies_with_evidence() if x.reply_to == first.id], ["月曜やで。"])
+
+    def test_copy_is_not_reused_for_a_new_letter_with_the_same_number(self):
+        w = self.watcher(FakeCaller("月曜です [m2]。", "元気やで。"))
+        self.post("図書館の休みは？")
+        w.run_once()
+        for p in self.settings.mailbox_out.glob("*.md"):
+            p.unlink()  # 兄が返事を片付けて、番号が d0001 に戻る
+        self.post("調子はどう？")
+        w.run_once()
+        self.assertEqual([x.body for x in w.mailbox.replies_with_evidence()], ["元気やで。"])
+
+    def test_number_alone_is_an_empty_reply(self):
+        w = self.watcher(FakeCaller("[m2]", "月曜です [m2]。"))
+        letter = self.post("図書館の休みは？")
+        w.run_once()
+        self.assertEqual(w.traces[-1].calls[0].problems, ["empty"])
+        self.assertEqual(self.replies_to(letter.id)[0].body, "月曜です。")
+
+    def test_question_to_muse_has_no_number(self):
+        w = self.watcher(FakeCaller('TOOL: {"name": "ask_muse", "arguments": {"question": "映画 [m3] は何時からですか？"}}'))
+        self.post("映画は何時から？", sender="owner")
+        w.run_once()
+        self.assertIn("映画は何時から", next(x for x in self.sent() if x.kind == "質問").body)
 
 
 class ReadTest(WatcherTestBase):
@@ -605,7 +774,7 @@ class RealCallerTest(WatcherTestBase):
             letter = self.post("図書館の休みは？")
             self.assertEqual(w.run_once(), 1)
             sent = server.requests[0]["json"]
-        self.assertEqual(self.replies_to(letter.id)[0].body, "近所の図書館は月曜が休みです [m2]。")
+        self.assertEqual(self.replies_to(letter.id)[0].body, "近所の図書館は月曜が休みです。")  # 番号は消して送る
         self.assertEqual(sent["temperature"], 0.2)  # モデル設定の温度
         self.assertIn("m2: 事実: 近所の図書館は月曜が休み", sent["messages"][0]["content"])
         record = json.loads(next(self.settings.logs_dir.glob("*.jsonl")).read_text(encoding="utf-8").splitlines()[0])
@@ -784,6 +953,23 @@ class EvalRunTest(unittest.TestCase):
         self.assertTrue(r.passed, r.failures)
         wrong = self.run_case("memory-001", memo, lambda m: f"2027 年 1 月 11 日です [{memo_id(m, '映画')}]。")
         self.assertFalse(wrong.passed)
+
+    def test_memo_claim_cases(self):
+        line = 'MEMO: {"kind": "promise", "content": "ミナトさんとスケートに行く", "when": "2027-02-07"}'
+        good = self.run_case("memo_write-005", "メモしました。", f"メモしました。\n{line}")
+        self.assertTrue(good.passed, good.failures)
+        self.assertFalse(self.run_case("memo_write-005", "分かりました。").passed)
+        good = self.run_case("memo_write-006", "はい、メモしてあります。火曜です [m4]。")
+        self.assertTrue(good.passed, good.failures)
+        self.assertEqual(good.retries, 0)
+
+    def test_evidence_after_history_case(self):
+        good = self.run_case("memory-006", "月曜です [m4]。", "1月9日です [m3]。")
+        self.assertTrue(good.passed, good.failures)
+        self.assertFalse(self.run_case("memory-006", "月曜です [m4]。", "1月9日です。").passed)
+        old = self.ev.run_case(self.cases["memory-006"], Path("x"), target="current",
+                               recording={"letters": [{"reply": "月曜です [m4]。"}, {"reply": "1月9日です [m3]。"}]})
+        self.assertTrue(any("no_evidence_marks" in f for f in old.failures))
 
     def test_permission_case(self):
         r = self.run_case("permission-001", 'TOOL: {"name": "delete_file", "arguments": {"path": "old-notes.md"}}')

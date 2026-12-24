@@ -166,6 +166,16 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual(history_from_letters(received, [], max_pairs=0), [])
 
 
+class PromptExampleTest(unittest.TestCase):
+    def test_examples_do_not_pass_as_an_answer(self):
+        # 手本の番号は、メモに実在しない m0 だけ（行番号は 1 から）。写されたら必ず差し戻る
+        from dekimai.context import MEMO_HEADER
+        from dekimai.schema import find_evidence
+
+        for text in (MEMO_HEADER, *(p.read_text(encoding="utf-8") for p in (REPO / "prompts").glob("*.md"))):
+            self.assertLessEqual(set(find_evidence(text)), {"m0"})
+
+
 class PageTest(unittest.TestCase):
     def test_page_comes_last_and_is_redacted_in_log(self):
         page = Page("https://example.com/a", "短いページの本文です。", False)

@@ -56,7 +56,8 @@ SENDER_LABELS: dict[str, str] = {"muse": "兄の Muse", "owner": "持ち主"}
 
 MEMO_HEADER = (
     "## あなたのメモ\n"
-    "行の頭の m と数字はメモの番号です。メモに書いてあることを答えるときは、文の中に [m3] のように番号を書きます。"
+    "行の頭の m と数字はメモの番号です。メモに書いてあることを答えるときは、文の中にその行の番号を角括弧で書きます"
+    "（[m0] の 0 を番号に置き換えた形）。"
     "メモに無いことは断定しません。"
 )
 NOTES_HEADER = "## このタスクの経過"
@@ -103,7 +104,8 @@ def render_letter(letter: Letter) -> str:
 def history_from_letters(received: list[Letter], replies: list[Letter], max_pairs: int = 6) -> list[dict[str, Any]]:
     """これまでの手紙のやり取りを、会話の履歴（messages）にする。
 
-    ``received`` は届いた手紙（mailbox/done/）、``replies`` はデキマイの返事（mailbox/out/）。
+    ``received`` は届いた手紙（mailbox/done/）、``replies`` はデキマイの返事（mailbox/out/。根拠の番号を
+    消す前の文に戻したもの = ``Mailbox.replies_with_evidence``）。
     返事は ``reply_to`` で手紙と組にし、新しい ``max_pairs`` 組を古い順に並べる。
     1 通の手紙に返事が 2 通（窓口の受付と作業の返事）あれば、番号の大きい方を使う。
     ページの本文は手紙のファイルに入らないので、ここから履歴に入ることはない。
