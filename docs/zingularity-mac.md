@@ -107,13 +107,22 @@ python3 -m dekimai zing reject z0002    # やめる（--reason "理由" を付�
 
 ## 6. 1 日 2 回、自動で巡回する（launchd）
 
-`launchd/com.example.dekimai.zing-patrol.plist` をコピーし、`__PYTHON__`、`__REPO__`、`__DATA__` を自分の Mac の場所に書き換えます。
-既定では 12:00 と 20:00 に巡回します。
+既定では 12:00 と 20:00 に巡回します。リポジトリのフォルダで打ちます
+（データフォルダが `~/dekimai-data` でないときは書き換えます）。
 
 ```sh
-cp launchd/com.example.dekimai.zing-patrol.plist ~/Library/LaunchAgents/
-# ~/Library/LaunchAgents/com.example.dekimai.zing-patrol.plist の __PYTHON__ などを書き換える
-launchctl load ~/Library/LaunchAgents/com.example.dekimai.zing-patrol.plist
+PY=$(python3 -c 'import sys; print(sys.executable)'); echo "$PY"
+env -i HOME="$HOME" "$PY" -c 'import tomllib; print("Python OK")'
+```
+
+`Python OK` と出たら次へ（この書き方をする理由は [launchd/README.md](../launchd/README.md) にあります）。
+
+```sh
+P=~/Library/LaunchAgents/com.example.dekimai.zing-patrol.plist
+mkdir -p ~/Library/LaunchAgents
+sed -e "s|__PYTHON__|$PY|" -e "s|__REPO__|$PWD|" -e "s|__DATA__|$HOME/dekimai-data|g" launchd/com.example.dekimai.zing-patrol.plist > "$P"
+plutil -lint "$P"
+launchctl load "$P"
 ```
 
 - Mac が眠っていた時刻の巡回は、起きたあとに 1 回だけ動きます。
