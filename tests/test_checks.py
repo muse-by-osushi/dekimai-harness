@@ -12,6 +12,8 @@ from dekimai.guard.checks import (
     check_tool_syntax,
 )
 from dekimai.guard.memo_claim import claims_memo
+from dekimai.guard.support import find_support
+from dekimai.memory import parse_memo
 from dekimai.schema import parse_reply
 
 
@@ -59,6 +61,34 @@ class MemoClaimTest(unittest.TestCase):
         self.assertEqual(check_memo_claim(reply, asked=True, can_save=False)[0].check, "memo_claim")
         broken = parse_reply('メモしました。\nMEMO: {"content": "花屋は水曜が休み"}')  # 書き方は directive_memo が伝える
         self.assertEqual(check_memo_claim(broken, asked=True, can_save=True), [])
+
+
+class FindSupportTest(unittest.TestCase):
+    MEMO = parse_memo("[!] わたしの名前はデキマイ。\n約束: ソウタさんと映画を見る（いつ: 2027-01-10）\n"
+                      "約束: ハルカさんと卓球をする（いつ: 2027-01-09）\n事実: 商店街の花屋は水曜が休み\n"
+                      "約束: 歯医者に行く（いつ: 2027-01-10）")
+
+    def test_line_that_matches_question_and_answer(self):
+        for letter, answer, want in (
+            ("ソウタさんと映画を見るのはいつ？", "約束は 2027-01-10 です。", "m2"),
+            ("ハルカさんと卓球するのはいつ？", "1月9日やで。", "m3"),
+            ("商店街の花屋って休みは何曜日？", "水曜日が休みです。", "m4"),
+            ("歯医者はいつ？", "2027 年 1 月 10 日です。", "m5"),
+        ):
+            self.assertEqual(find_support(answer, letter, self.MEMO), want, letter)
+
+    def test_never_attached_when_it_does_not_fit(self):
+        for letter, answer in (
+            ("ソウタさんと映画を見るのはいつ？", "1月9日です。"),  # 日付が違う
+            ("ソウタさんと映画を見るのはいつ？", "2026-01-10 です。"),  # 年が違う
+            ("ソウタさんと映画を見るのはいつ？", "分かりません。"),
+            ("ソウタさんの誕生日は？", "1月10日です。"),  # 聞かれたことが違う
+            ("ハルカさんと映画に行くのはいつ？", "1月10日です。"),  # 相手が違う
+            ("1月10日の予定は？", "映画と歯医者です。"),  # 1 行に決まらない
+            ("今日は何曜日？", "水曜日です。"),
+            ("日本の首都は？", "東京です。"),
+        ):
+            self.assertIsNone(find_support(answer, letter, self.MEMO), (letter, answer))
 
 
 class NotationTest(unittest.TestCase):

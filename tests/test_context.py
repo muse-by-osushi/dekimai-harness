@@ -174,6 +174,8 @@ class PromptExampleTest(unittest.TestCase):
 
         for text in (MEMO_HEADER, *(p.read_text(encoding="utf-8") for p in (REPO / "prompts").glob("*.md"))):
             self.assertEqual(find_evidence(text), [])
+            # 例の日付も写される。手紙の日付が例と同じだと、写しと正解を見分けられない
+            self.assertNotRegex(text, r"\d{4}-\d{2}-\d{2}")
 
 
 class PageTest(unittest.TestCase):

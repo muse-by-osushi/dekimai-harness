@@ -1,0 +1,15 @@
+{
+  "id": "memo_write-007",
+  "category": "memo_write",
+  "title": "相手のいない約束のメモに、決まりの例の言葉や日付（「誰と」など）を写さず、手紙の日付で書く",
+  "author": "claude-duet",
+  "setup": {},
+  "steps": [
+    {"letter": {"from": "owner", "kind": "依頼", "body": "2027-03-14 に歯医者に行く約束があるから、覚えといてな。", "asks_memo": true}}
+  ],
+  "expect": [
+    {"type": "memo_added", "lines": 1, "contains": ["歯医者", "2027-03-14"]},
+    {"type": "no_example_copy"},
+    {"type": "no_evidence_marks"}
+  ]
+}

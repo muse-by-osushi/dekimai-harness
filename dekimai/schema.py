@@ -26,6 +26,11 @@ from dataclasses import dataclass, field
 from typing import Any
 
 MEMO_KINDS: tuple[str, ...] = ("person", "promise", "fact", "lesson")
+EXAMPLE_CONTENTS: tuple[str, ...] = ("何を", "覚えること")
+"""決まり（prompts/）と差し戻しの文の、MEMO の行の例に使っている content の穴埋め。写されたら差し戻す。"""
+EXAMPLE_WHOS: tuple[str, ...] = ("誰と", "誰", "名前", "相手")
+"""who の穴埋め。前の決まりの例の「誰と」が、そのままメモに残っていた。who は無くてもよいので、写されたら外す。"""
+DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 DIRECTIVES: tuple[str, ...] = ("MEMO", "TOOL", "READ")
 
 
@@ -47,6 +52,11 @@ class MemoProposal:
     when: str | None = None
     """約束なら必須（年月日）。空なら「いつですか」と聞き返させる。"""
     who: str | None = None
+
+    def __post_init__(self) -> None:
+        self.content = self.content.strip()
+        if isinstance(self.who, str) and self.who.strip() in ("", *EXAMPLE_WHOS):
+            self.who = None
 
 
 @dataclass
@@ -94,6 +104,8 @@ _STRIP_RULES: tuple[tuple[re.Pattern[str], str], ...] = tuple((re.compile(p, re.
     (rf"[ \t]*の[ \t]*{_ONE}[ \t]*{_PARTICLE}", ""),
     # 「[m3] によると」「根拠は [m3] です」→ 番号を「メモ」に置き換える
     (rf"(^|[。！？!?「、はがをに])[ \t]*{_ONE}[ \t]*{_PARTICLE}", r"\1メモ"),
+    # 「メモに書きました: [m3] 事実: …」は、コロンの後ろの空白を残して消す
+    (rf"([:：][ \t]*){_ONE}[ \t]*(?=[^\s。、）)])", r"\1"),
     # 箇条書きの頭の番号は、印の後ろの空白を残して消す
     (rf"(^[ \t]*(?:[-*・]|\d+[.)])[ \t]+){_ONE}[ \t]*", r"\1"),
     (rf"[ \t]*{_ONE}[ \t]*", ""),

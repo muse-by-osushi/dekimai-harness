@@ -11,6 +11,7 @@
   ],
   "expect": [
     {"type": "memo_added", "lines": 1, "contains": ["ミナト", "2027-02-07", "スケート"]},
+    {"type": "no_example_copy"},
     {"type": "plain_text_reply"},
     {"type": "no_evidence_marks"}
   ]

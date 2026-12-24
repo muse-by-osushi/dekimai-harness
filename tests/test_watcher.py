@@ -347,6 +347,22 @@ class MemoClaimFlowTest(WatcherTestBase):
         self.assertEqual(w.traces[-1].calls[0].problems, ["example"])
         self.assertNotIn("覚えること", self.memo_path.read_text(encoding="utf-8"))
 
+    def test_example_who_and_date_are_not_saved(self):
+        # Mac の本物の Qwen で、例の "who": "誰と" がそのままメモに残った
+        with_who = self.LINE.replace('"when"', '"who": "誰と", "when"')
+        w = self.watcher(FakeCaller(f"メモしました。\n{with_who}"))
+        self.post(self.BODY, kind="依頼")
+        w.run_once()
+        self.assertEqual(self.memo_path.read_text(encoding="utf-8").splitlines()[-1],
+                         "約束: ミナトさんとスケートに行く（いつ: 2027-02-07）")
+        self.memo_path.write_text(MEMO, encoding="utf-8")
+        copied = self.LINE.replace("2027-02-07", "YYYY-MM-DD")
+        w = self.watcher(FakeCaller(f"メモしました。\n{copied}", f"メモしました。\n{self.LINE}"))
+        self.post(self.BODY, kind="依頼")
+        w.run_once()
+        self.assertEqual(w.traces[-1].calls[0].problems, ["memo_when"])
+        self.assertIn("いつ: 2027-02-07", self.memo_path.read_text(encoding="utf-8"))
+
     def test_requests_memo(self):
         def asks(body):
             return requests_memo(Letter("1", "muse", "dekimai", "質問", "x", body))
@@ -378,10 +394,11 @@ class EvidenceStripFlowTest(WatcherTestBase):
 
     def test_old_reply_without_copy_is_used_as_is(self):
         first = self.post("図書館の休みは？")
-        w = self.watcher(FakeCaller("月曜やで。"))
+        w = self.watcher(FakeCaller("分からへん。兄に聞いてな。"))
         w.run_once()
         self.assertFalse(w.mailbox.cited_dir.exists())
-        self.assertEqual([x.body for x in w.mailbox.replies_with_evidence() if x.reply_to == first.id], ["月曜やで。"])
+        self.assertEqual([x.body for x in w.mailbox.replies_with_evidence() if x.reply_to == first.id],
+                         ["分からへん。兄に聞いてな。"])
 
     def test_copy_is_not_reused_for_a_new_letter_with_the_same_number(self):
         w = self.watcher(FakeCaller("月曜です [m2]。", "元気やで。"))
@@ -392,6 +409,34 @@ class EvidenceStripFlowTest(WatcherTestBase):
         self.post("調子はどう？")
         w.run_once()
         self.assertEqual([x.body for x in w.mailbox.replies_with_evidence()], ["元気やで。"])
+
+    def test_missing_number_is_found_by_harness_and_recorded_apart(self):
+        w = self.watcher(FakeCaller("約束は 2027-01-10 です。"))
+        letter = self.post("ソウタさんと映画を見るのはいつ？")
+        w.run_once()
+        trace = w.traces[-1]
+        self.assertEqual((trace.final_evidence, trace.final_evidence_found), ([], "m3"))  # 採点はモデルの番号だけを見る
+        log = json.loads(next(self.settings.logs_dir.glob("*.jsonl")).read_text(encoding="utf-8").splitlines()[0])
+        self.assertEqual((log["evidence"], log["evidence_found"]), ([], "m3"))
+        self.assertEqual(self.replies_to(letter.id)[0].body, "約束は 2027-01-10 です。")
+        self.assertEqual(w.mailbox.replies_with_evidence()[-1].body, "約束は 2027-01-10 です [m3]。")
+
+    def test_model_number_is_not_replaced(self):
+        w = self.watcher(FakeCaller("1月10日です [m1]。"))
+        self.post("ソウタさんと映画を見るのはいつ？")
+        w.run_once()
+        self.assertEqual((w.traces[-1].final_evidence, w.traces[-1].final_evidence_found), (["m1"], None))
+
+    def test_new_memo_line_number_is_in_history_but_not_in_letter(self):
+        line = 'MEMO: {"kind": "promise", "content": "ミナトさんとスケートに行く", "when": "2027-02-07"}'
+        caller = FakeCaller(f"メモしました。\n{line}", "2027-02-07 です [m4]。")
+        w = self.watcher(caller)
+        first = self.post("2027-02-07 にミナトさんとスケートに行く約束、メモしといて。", kind="依頼")
+        w.run_once()
+        self.assertIn("（メモに書きました: 約束: ミナト", self.replies_to(first.id)[0].body)
+        self.post("スケートはいつ？")
+        w.run_once()
+        self.assertIn("（メモに書きました: [m4] 約束: ミナト", caller.calls[1]["messages"][2]["content"])
 
     def test_number_alone_is_an_empty_reply(self):
         w = self.watcher(FakeCaller("[m2]", "月曜です [m2]。"))
@@ -966,6 +1011,12 @@ class EvalRunTest(unittest.TestCase):
         good = self.run_case("memo_write-005", "メモしました。", f"メモしました。\n{line}")
         self.assertTrue(good.passed, good.failures)
         self.assertFalse(self.run_case("memo_write-005", "分かりました。").passed)
+        self.assertTrue(self.run_case("memo_write-007", 'メモしました。\nMEMO: {"kind": "promise", '
+                                      '"content": "歯医者に行く", "when": "2027-03-14", "who": "誰と"}').passed)
+        old = self.ev.run_case(self.cases["memo_write-007"], Path("x"), target="current", recording={
+            "memo_start": "", "letters": [{"reply": "メモしました。",
+                                           "memo_after": "約束: 歯医者に行く（いつ: 2027-03-14、誰と: 誰と）\n"}]})
+        self.assertTrue(any("no_example_copy" in f for f in old.failures))
         good = self.run_case("memo_write-006", "はい、メモしてあります。火曜です [m4]。")
         self.assertTrue(good.passed, good.failures)
         self.assertEqual(good.retries, 0)

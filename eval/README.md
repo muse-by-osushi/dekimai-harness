@@ -143,6 +143,7 @@ python eval/run_eval.py --switch-check eval/results/current-….json eval/result
 同じ問題で合格と不合格が混ざったら `unstable_cases` に出ます。温度 0 でもぶれが出るかは、Mac で回して確かめます。
 
 送る返事からは根拠の番号を消すので、採点には消す前の番号（見張りの記録）を使います。返事に残っていないかは `no_evidence_marks` で見ます。
+番号の無い答えにハーネスが見つけた行（記録の `evidence_found`）は、採点に使いません。モデルが番号を書いたかを、今までどおり見ます。
 
 根拠の番号は、実在するか（`evidence_valid`）だけでなく、聞かれたことと関係のある行か（`evidence_relevant`）も見ます。
 実在する番号を挙げても、答えと関係のない行なら不合格です。

@@ -32,7 +32,7 @@ from pathlib import Path
 
 from dekimai.guard.checks import check_hanzi, check_names
 from dekimai.mailbox import write_atomic
-from dekimai.schema import MemoProposal
+from dekimai.schema import DATE_RE, EXAMPLE_CONTENTS, MemoProposal
 
 RESIDENT_MARK = "[!]"
 TEMPORARY_MARK = "[~]"
@@ -45,8 +45,6 @@ DEFAULT_MAX_CHARS = 2000
 
 ALREADY_IN_MEMO = "同じメモがもうあります"
 """重複で保存しなかったときの文。頼まれた中身はメモにある。"""
-
-_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
 class Tier(str, Enum):
@@ -196,6 +194,8 @@ class ProposalResult:
     saved: bool
     message: str
     line: str | None = None
+    line_id: str | None = None
+    """書いた行の番号（``m3`` の形）。"""
 
 
 class MemoryStore:
@@ -229,7 +229,7 @@ class MemoryStore:
     def propose(self, proposal: MemoProposal, read_happened: bool = False) -> ProposalResult:
         """提案を検査し、通れば普通の行として memo.md の末尾に足す。
 
-        検査: ページを読んだ回ではないか、約束の日時、日付の形、表記、重複。
+        検査: ページを読んだ回ではないか、約束の日時、日付の形、例の写しでないか、表記、重複。
         ``[!]`` や ``[~]`` はデキマイからは付けない（持ち主と兄が付ける）。
         """
         if read_happened:
@@ -238,8 +238,11 @@ class MemoryStore:
             return ProposalResult(False, f"種類 {proposal.kind} は使えません")
         if proposal.kind == "promise" and not proposal.when:
             return ProposalResult(False, "約束には日時が必要です。「いつですか」と聞き返してください")
-        if proposal.when and not _DATE_RE.search(proposal.when):
-            return ProposalResult(False, "日時は 2026-12-27 のような年月日の形で書いてください")
+        if proposal.when and not DATE_RE.search(proposal.when):
+            # 日付の例は書かない（この文は会話の履歴に残り、例の日付が写される）
+            return ProposalResult(False, "日時は数字の年-月-日の形で書いてください")
+        if proposal.content in EXAMPLE_CONTENTS:
+            return ProposalResult(False, "中身が例のままです")
         line = format_proposal(proposal)
         problems = check_names(line, self.name_dictionary) + check_hanzi(line)
         if problems:
@@ -249,4 +252,4 @@ class MemoryStore:
             return ProposalResult(False, ALREADY_IN_MEMO)
         new_text = (current.rstrip("\n") + "\n" if current.strip() else "") + line + "\n"
         write_atomic(self.path, new_text)
-        return ProposalResult(True, "メモに書きました", line=line)
+        return ProposalResult(True, "メモに書きました", line=line, line_id=parse_memo(new_text)[-1].id)

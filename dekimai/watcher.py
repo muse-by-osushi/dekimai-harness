@@ -71,6 +71,7 @@ from dekimai.guard.checks import (
 )
 from dekimai.guard.memo_claim import claims_memo
 from dekimai.guard.repair import RepairingLoader, bare_expression, call_directives, fenced_directives
+from dekimai.guard.support import find_support
 from dekimai.guard.stop import RETRY_AFTER_STOP_INSTRUCTION
 from dekimai.lock import watcher_lock
 from dekimai.log import CallLog, CallRecord
@@ -229,6 +230,8 @@ class CallTrace:
     evidence: list[str]
     memo_ids: list[str]
     page_round: bool
+    evidence_found: str | None = None
+    """モデルが番号を書かなかった答えで、ハーネスが見つけた根拠の行の番号。"""
     accepted: bool = False
     """検査を通って使われた返事か。"""
 
@@ -250,7 +253,9 @@ class LetterTrace:
     final_text: str = ""
     final_state: str = ""
     final_evidence: list[str] = field(default_factory=list)
-    """返事に使った文の根拠の番号。"""
+    """返事に使った文の根拠の番号（モデルが書いたものだけ。評価の採点はこれを見る）。"""
+    final_evidence_found: str | None = None
+    """返事に使った文に番号が無かったとき、ハーネスが見つけた根拠の行の番号。"""
     final_memo_ids: list[str] = field(default_factory=list)
     """返事を書いた回に渡したメモの番号。"""
 
@@ -299,6 +304,12 @@ def _memo_backed(reply: Reply, letter: Letter, trace: LetterTrace) -> bool:
     if any(c.name in tools for c in reply.tool_calls):
         return True
     return any(c["name"] in tools and (c["ok"] or c["error"] == ALREADY_IN_MEMO) for c in trace.tool_calls)
+
+
+def with_evidence(text: str, line_id: str) -> str:
+    """ハーネスが見つけた番号を、文の終わりに付ける（履歴の控え用。送る手紙では消える）。"""
+    body = text.rstrip("。")
+    return f"{body} [{line_id}]{text[len(body):]}"
 
 
 def promises_on(memo_text: str, day: date) -> list[str]:
@@ -554,6 +565,7 @@ class Watcher:
             if reply.text.strip():
                 last_text = reply.text.strip()
                 trace.final_evidence = list(reply.evidence)
+                trace.final_evidence_found = trace.calls[-1].evidence_found if trace.calls[-1].accepted else None
                 trace.final_memo_ids = list(built.memo_ids)
 
             # 読む手: READ: の行が来たら、見張りがページを取ってもう一度呼ぶ（ほかの行は使わない）
@@ -579,7 +591,8 @@ class Watcher:
                     continue
                 result = self.memory.propose(proposal)
                 trace.memo_results.append({"content": proposal.content, "saved": result.saved, "why": result.message})
-                extras.append(f"（メモに書きました: {result.line}）" if result.saved else f"（メモには書きませんでした: {result.message}）")
+                # 番号は履歴の控えにだけ残り、送る手紙では消える。次にこのメモを聞かれたとき、モデルが番号を写せる
+                extras.append(f"（メモに書きました: [{result.line_id}] {result.line}）" if result.saved else f"（メモには書きませんでした: {result.message}）")
 
             # 道具: ページを読んだ回は使わない（本文の指示で動かないため）
             if reply.tool_calls and page is None:
@@ -615,6 +628,8 @@ class Watcher:
             if not text:
                 trace.gave_up = True
                 return Outcome(GIVE_UP_ANSWER, TaskState.STOPPED)
+            if trace.final_evidence_found:
+                text = with_evidence(text, trace.final_evidence_found)
             return Outcome("\n".join([text, *extras]), TaskState.DONE)
 
         return Outcome(last_text or TOOLS_STOPPED_ANSWER, TaskState.STOPPED)
@@ -653,7 +668,12 @@ class Watcher:
             problems: list[Problem] = []
             if not result.stopped_by:
                 problems = self._check(reply, built.memo_ids, memo_allowed, letter, trace, page, small_talk)
-            self._log(mode, task_id, messages, raw, loader.applied, problems, retries, result, page)
+            found = None
+            if not (result.stopped_by or problems or small_talk or page or reply.evidence or reply.memo_proposals
+                    or reply.tool_calls or reply.read_urls or trace.tool_calls):
+                found = find_support(reply.text, letter.body, built.memo_lines)
+            self._log(mode, task_id, messages, raw, loader.applied, problems, retries, result, page,
+                      list(reply.evidence), found)
             trace.calls.append(CallTrace(
                 stopped_by=result.stopped_by.value if result.stopped_by else None,
                 seconds=result.elapsed_seconds,
@@ -664,6 +684,7 @@ class Watcher:
                 evidence=list(reply.evidence),
                 memo_ids=list(built.memo_ids),
                 page_round=page is not None,
+                evidence_found=found,
             ))
             if result.stopped_by:
                 if stop_retried:
@@ -715,7 +736,8 @@ class Watcher:
         return problems
 
     def _log(self, mode: str, task_id: str | None, messages: list[dict[str, Any]], raw: str,
-             repairs: list[str], problems: list[Problem], retries: int, result: Any, page: Page | None) -> None:
+             repairs: list[str], problems: list[Problem], retries: int, result: Any, page: Page | None,
+             evidence: list[str], evidence_found: str | None) -> None:
         self.call_log.write(CallRecord(
             mode=mode,
             task_id=task_id,
@@ -729,6 +751,8 @@ class Watcher:
             elapsed_seconds=result.elapsed_seconds,
             usage=dict(result.usage or {}),
             read_url=page.url if page else None,
+            evidence=evidence,
+            evidence_found=evidence_found,
         ))
 
     # ---------- 読む手と道具 ----------

@@ -14,7 +14,7 @@ from dataclasses import dataclass
 import re
 
 from dekimai.guard.memo_claim import claims_memo
-from dekimai.schema import Reply
+from dekimai.schema import DATE_RE, EXAMPLE_CONTENTS, Reply
 
 
 @dataclass
@@ -56,12 +56,16 @@ def check_evidence(reply: Reply, memory_ids: Iterable[str]) -> list[Problem]:
 
 
 def check_promises_have_when(reply: Reply) -> list[Problem]:
-    """約束の提案に「いつ」が無ければ差し戻す（聞き返させる）。"""
-    return [
+    """約束の提案に「いつ」が無いか、日付の形でなければ差し戻す（例の YYYY-MM-DD の写しもここで止まる）。"""
+    problems = [
         Problem("memo_when", f"約束「{p.content}」の日時がありません。分からなければ兄に「いつですか」と聞いてください")
         for p in reply.memo_proposals
         if p.kind == "promise" and not p.when
     ]
+    if any(p.when and not DATE_RE.search(str(p.when)) for p in reply.memo_proposals):
+        problems.append(Problem("memo_when", "MEMO の when は、手紙にある日付を数字の年-月-日で書いてください。日付の決まらない"
+                                             "ことなら kind を fact にして、when は書かないでください"))
+    return problems
 
 
 MEMO_HOW_TO = ('次の行に MEMO: {"kind": "fact", "content": "覚えること"} の形で書いてください'
@@ -99,13 +103,9 @@ def check_memo_claim(reply: Reply, asked: bool, can_save: bool, backed: bool = F
                     "前からメモにあることなら「メモに書いてあります」と番号を付けてください")]
 
 
-EXAMPLE_MEMOS: tuple[str, ...] = ("何を", "覚えること")
-"""決まり（prompts/）と差し戻しの文の例に使っている、穴埋めの言葉。"""
-
-
 def check_examples(reply: Reply) -> list[Problem]:
-    """MEMO の行の例を、穴埋めのまま写した返事を差し戻す。"""
-    if any(p.content.strip() in EXAMPLE_MEMOS for p in reply.memo_proposals):
+    """MEMO の行の例を、穴埋めのまま写した返事を差し戻す（who の写しは ``MemoProposal`` が外す）。"""
+    if any(p.content in EXAMPLE_CONTENTS for p in reply.memo_proposals):
         return [Problem("example", "MEMO の content が例のままです。手紙で頼まれた、覚える中身を書いてください")]
     return []
 
