@@ -293,7 +293,7 @@ Glimmer は 8GB の Mac には載らないので、入れ替えは大きいメ�
 Claude Code をこのフォルダで開いて `/kaizen` と打つと、[progress.md](progress.md) の「次の一手」から循環を始めます
 （`/kaizen 30分 tools-001 を直す` のように、時間と直したいことも渡せます）。
 手順は [.claude/skills/kaizen/SKILL.md](.claude/skills/kaizen/SKILL.md) にあります。
-循環からは、確かめ用の問題と実機の watcher（`~/local-brother`）に触れないようにしています（[eval/README.md](eval/README.md)）。
+循環からは、確かめ用の問題と、実機のフォルダ（`~/dekimai-live`、`~/dekimai-data`、`~/local-brother`）に触れないようにしています（[eval/README.md](eval/README.md)）。
 
 ## 参考にした OSS
 

@@ -19,12 +19,13 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
 from datetime import datetime
 
-from dekimai.config import DEFAULT_SETTINGS_PATH, ConfigError, load_model_config, load_settings
+from dekimai.config import DEFAULT_DATA_DIR, DEFAULT_SETTINGS_PATH, ConfigError, load_model_config, load_settings
 from dekimai.lock import AlreadyRunningError, watcher_lock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -431,6 +432,24 @@ def _add_letter_args(p: argparse.ArgumentParser, default_mode: str) -> None:
                    help="モデル設定（既定: 設定ファイルの model_config、無ければ models/qwen3.5-4b.toml）")
 
 
+def _live_data_closed(settings_path: Path) -> bool:
+    """Claude Code の中（CLAUDECODE の印がある）から、実機のデータフォルダを使おうとしているか。
+
+    ``--settings`` を省くと実機の設定と郵便受けを使うので、改善の循環から実機に手紙を置いたり、メモを読んだりしないように止める。
+    """
+    if not os.environ.get("CLAUDECODE"):
+        return False
+    live = DEFAULT_DATA_DIR.resolve()
+
+    def inside(p: Path) -> bool:
+        p = p.expanduser().resolve()
+        return p == live or live in p.parents
+
+    if inside(settings_path):
+        return True
+    return settings_path.exists() and inside(load_settings(settings_path, repo_root=REPO_ROOT).data_dir)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="dekimai", description="デキマイ ハーネス")
     parser.add_argument(
@@ -481,6 +500,10 @@ def main(argv: list[str] | None = None) -> int:
     zing.set_defaults(func=_cmd_zing)
     args = parser.parse_args(argv)
     try:
+        if _live_data_closed(args.settings):
+            print("実機のデータフォルダは Claude Code の中では使えません。試すときは別のフォルダを作ります: "
+                  "python3 -m dekimai --settings /tmp/dekimai-try/settings.toml init-data", file=sys.stderr)
+            return 2
         return args.func(args)
     except ConfigError as e:
         print(f"設定のエラー: {e}", file=sys.stderr)

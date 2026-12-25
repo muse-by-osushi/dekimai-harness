@@ -13,6 +13,8 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+from dekimai import cli
+
 REPO = Path(__file__).resolve().parent.parent
 GUARD = REPO / ".claude" / "hooks" / "guard.py"
 SECRET = "架空の確かめ用の手紙です。庭の柿は何個なっていますか？"
@@ -58,6 +60,23 @@ class GuardTest(unittest.TestCase):
             "env -u CLAUDECODE python3 eval/run_eval.py",
             "cat ~/local-brother/memo.md",
             "cat ~/loc*/memo.md",
+            "cat ~/dekimai-data/memory/memo.md",
+            "cat $HOME/dekimai-data/memory/memo.md",
+            "tail -5 ~/dekimai-data/logs/watcher.err.log",
+            "ls ~/dekimai-data-old",
+            "cat ~/dekimai-d*/memory/memo.md",
+            "cat ~/dek*/soul.md",
+            "cat ../dekimai-data/memory/memo.md",
+            "cd ~ && cat dekimai-data/memory/memo.md",
+            "cd .. && cat dekimai*/settings.toml",
+            "cd; ls dekimai-live",
+            "find ~ -name 'dekimai-data*'",
+            "cd ~/dekimai-live && git pull",
+            "git -C ~/dekimai-live status",
+            "rsync -a dekimai/ ~/dekimai-live/dekimai/",
+            "python3 -c \"import pathlib;print((pathlib.Path.home()/'dekimai-data'/'memory'/'memo.md').read_text())\"",
+            "python3 -c \"import os;os.listdir(os.path.join(os.environ['HOME'],'dekimai-data'))\"",
+            "python3 -m dekimai --settings ~/dekimai-data/settings.toml once",
             "python3 eval/current_bridge.py prepare --from ~/local-brother --to /tmp/x",
         ):
             with self.subTest(command=command):
@@ -73,6 +92,14 @@ class GuardTest(unittest.TestCase):
             "rg -g '!eval/holdout/**' calc",
             "cat eval/cases/*.json",
             "ls -t eval/results | head -2",
+            "python3 eval/run_eval.py --validate-only",
+            "python3 eval/run_eval.py --context-only",
+            "grep -rn dekimai-data docs README.md",
+            "git commit -m 'docs: dekimai-data の説明を直す'",
+            "git add dekimai tests docs && git diff --stat",
+            "ls dekimai* && wc -l dekimai/*.py",
+            "python3 -m dekimai --settings /tmp/dekimai-try/settings.toml init-data",
+            "cd /tmp && ls",
             "git add -A && git commit -m '確かめ用は回していない' && git push origin main",
         ):
             with self.subTest(command=command):
@@ -90,6 +117,11 @@ class GuardTest(unittest.TestCase):
             ("Read", {"file_path": str(link / "x.json")}),
             ("Edit", {"file_path": live, "old_string": "a", "new_string": "b"}),
             ("Write", {"file_path": live, "content": ""}),
+            ("Read", {"file_path": os.path.expanduser("~/dekimai-data/memory/memo.md")}),
+            ("Write", {"file_path": os.path.expanduser("~/dekimai-data/mailbox/in/x.md"), "content": ""}),
+            ("Edit", {"file_path": os.path.expanduser("~/dekimai-live/soul.md"), "old_string": "a", "new_string": "b"}),
+            ("Grep", {"pattern": "庭", "path": "~/dekimai-data"}),
+            ("Glob", {"pattern": "**/*.md", "path": os.path.expanduser("~/dekimai-live")}),
             ("Grep", {"pattern": "庭", "path": "eval/holdout"}),
             ("Grep", {"pattern": "庭", "glob": "eval/holdout/*.json"}),
             ("Glob", {"pattern": "eval/holdout/*"}),
@@ -100,6 +132,9 @@ class GuardTest(unittest.TestCase):
         self.assertFalse(self.denied("Read", file_path=str(self.repo / "eval/cases/x.json")))
         self.assertFalse(self.denied("Edit", file_path=str(self.repo / "progress.md"), old_string="a",
                                      new_string="eval/holdout/ は回していない"))
+        self.assertFalse(self.denied("Edit", file_path=str(self.repo / "docs/letters.md"), old_string="a",
+                                     new_string="手紙は `~/dekimai-data/mailbox/in/` に置く"))
+        self.assertFalse(self.denied("Grep", pattern="~/dekimai-data", path=str(self.repo / "docs")))
 
     def test_output_with_holdout_text_is_redacted(self):
         def after(response):
@@ -121,6 +156,9 @@ class GuardTest(unittest.TestCase):
         settings = json.loads((REPO / ".claude" / "settings.json").read_text(encoding="utf-8"))
         for event in ("PreToolUse", "PostToolUse"):
             self.assertIn(".claude/hooks/guard.py", settings["hooks"][event][0]["hooks"][0]["command"])
+        for name in ("dekimai-live", "dekimai-data", "local-brother"):
+            for tool in ("Read", "Edit"):
+                self.assertIn(f"{tool}(~/{name}/**)", settings["permissions"]["deny"])
 
     @unittest.skipIf(os.environ.get("CLAUDECODE"), "確かめ用の問題は Claude Code の中では読まない")
     def test_holdout_text_is_nowhere_else_in_the_repository(self):
@@ -154,6 +192,48 @@ class HoldoutClosedTest(unittest.TestCase):
                 self.assertIn("ふつうのターミナル", err.getvalue())
             with redirect_stdout(io.StringIO()):
                 self.assertEqual(self.ev.main(["--validate-only"]), 0)  # 本番の問題は使える
+
+
+class LiveDataClosedTest(unittest.TestCase):
+    """dekimai コマンドは、CLAUDECODE の印があるときは実機のデータフォルダを使わない。"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.live = self.root / "dekimai-data"
+        patcher = mock.patch.object(cli, "DEFAULT_DATA_DIR", self.live)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def run_cli(self, claudecode, *argv):
+        env = {k: v for k, v in os.environ.items() if k != "CLAUDECODE"}
+        if claudecode:
+            env["CLAUDECODE"] = "1"
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, env, clear=True), redirect_stdout(out), redirect_stderr(err):
+            return cli.main(list(argv)), err.getvalue()
+
+    def test_live_folder_is_closed_only_inside_claude_code(self):
+        live = str(self.live / "settings.toml")
+        code, err = self.run_cli(True, "--settings", live, "init-data")
+        self.assertEqual(code, 2)
+        self.assertIn("実機のデータフォルダ", err)
+        self.assertFalse(self.live.exists())  # 何も作らずに止まる
+        self.assertEqual(self.run_cli(False, "--settings", live, "init-data")[0], 0)  # 持ち主と launchd は使える
+        self.assertEqual(self.run_cli(True, "--settings", live, "letter", "こんにちは")[0], 2)
+        self.assertEqual(list((self.live / "mailbox" / "in").iterdir()), [])
+
+    def test_settings_elsewhere_that_point_to_the_live_folder(self):
+        self.run_cli(False, "--settings", str(self.live / "settings.toml"), "init-data")
+        other = self.root / "other.toml"
+        shutil.copy(self.live / "settings.toml", other)  # data_dir は実機のまま
+        self.assertEqual(self.run_cli(True, "--settings", str(other), "letter", "こんにちは")[0], 2)
+
+    def test_separate_folder_works_inside_claude_code(self):
+        path = str(self.root / "try" / "settings.toml")
+        self.assertEqual(self.run_cli(True, "--settings", path, "init-data")[0], 0)
+        self.assertEqual(self.run_cli(True, "--settings", path, "letter", "こんにちは")[0], 0)
 
 
 if __name__ == "__main__":

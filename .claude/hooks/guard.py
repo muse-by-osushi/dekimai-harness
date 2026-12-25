@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""確かめ用の問題（eval/holdout/）と実機の watcher（~/local-brother）に、Claude Code から触れないようにするフック。
+"""確かめ用の問題（eval/holdout/）と実機のフォルダに、Claude Code から触れないようにするフック。
+
+実機のフォルダは、いま動いている ~/dekimai-live（コード）と ~/dekimai-data（メモ・手紙・記録）、戻すときのための ~/local-brother。
 
 .claude/settings.json から 2 回呼ばれます。
 
@@ -21,11 +23,13 @@ import sys
 from pathlib import Path
 from typing import Any
 
-LIVE_NAME = "local-brother"
+LIVE_NAMES = ("dekimai-live", "dekimai-data", "local-brother")
+"""ホームにある実機のフォルダ。``-old`` のような続きの付いた控えも同じに扱う。"""
 HELD_WHY = ("確かめ用の問題（eval/holdout/）は、改善の循環では読まず、変えず、回しません。"
             "回すのは持ち主です（ふつうのターミナルで）。検索なら eval/cases/ や dekimai/ のように場所を絞ってください。"
             "コミットの文などで触れたいだけなら「確かめ用」と書いてください。")
-LIVE_WHY = f"実機で動いている watcher（~/{LIVE_NAME}）には触れません。必要なら持ち主に頼んでください。"
+LIVE_WHY = ("実機のフォルダ（~/" + "、~/".join(LIVE_NAMES) + "）には触れません。必要なら持ち主に頼んでください。"
+            "文書の中のフォルダ名を直すなら Edit を使い、検索やコミットの文では ~/ を付けずに名前だけを書いてください。")
 GUARD_WHY = "確かめ用を閉じている印（CLAUDECODE）は外せません。確かめ用を回すのは持ち主です。"
 REDACTED = ("［伏せました］この出力には確かめ用の問題（eval/holdout/）の文面が入っていました。"
             "検索や読み込みの場所を eval/cases/ や dekimai/ のように絞って、もう一度試してください。")
@@ -47,43 +51,73 @@ def path_reason(raw: str, cwd: str) -> str | None:
         low = p.lower()  # macOS のファイル名は大文字と小文字を区別しない
         if "/eval/holdout" in low or re.search(r"/eval/results/[^/]*holdout", low):
             return HELD_WHY
-        if f"/{LIVE_NAME}" in low:
+        if any(f"/{name}" in low for name in LIVE_NAMES):
             return LIVE_WHY
     return None
 
 
-def command_reason(command: str) -> str | None:
+_HOME_ITSELF = re.compile(
+    r"(?:^|[\s=(,])(?:~|\$home|\$\{home\}|\.\.)/?(?=[\s;&|),]|$)|\bcd\s*(?=[;&|]|$)|\bhome\b(?!/)")
+"""ホームそのもの（リポジトリの 1 つ上も）を指す書き方。``cd ~``、``find ~``、``os.environ[HOME]`` など。"""
+
+
+def names_live(low: str, cwd: str) -> bool:
+    """コマンドが実機のフォルダを指しているか。
+
+    README や docs にもフォルダの名前が出てくるので、名前だけの検索（``grep dekimai-data docs``）は通し、
+    パスとして書いたとき（``~/dekimai-data``、``../dekimai-data``）と、ホームから名前で指したときだけ止める。
+    """
+    if "local-brother" in low:
+        return True
+    home = os.path.expanduser("~").lower().rstrip("/")
+    at_home = cwd.lower().rstrip("/") == home or bool(_HOME_ITSELF.search(low)) or bool(
+        re.search(rf"{re.escape(home)}/?(?=[\s;&|),]|$)", low))
+    beside_home = os.path.dirname(cwd.lower().rstrip("/")) == home
+    for word in re.split(r"[\s;|&()<>=:,`]+", low):
+        parts = word.split("/")
+        for i, part in enumerate(parts):
+            glob = _GLOB_CHARS.search(part)
+            if not any(fnmatch.fnmatch(n, part) if glob else part.startswith(n) for n in LIVE_NAMES):
+                continue
+            before_it = "/".join(parts[:i])
+            if i == 0:
+                hit = at_home and not (glob and glob.start() < 3)
+            elif glob:  # 途中に * や ? があるときは、ホームの直下を指すものだけ
+                hit = before_it in ("~", "$home", "${home}", home) or (before_it == ".." and beside_home)
+            else:
+                hit = True
+            if hit:
+                return True
+    return False
+
+
+def command_reason(command: str, cwd: str = "/") -> str | None:
     """このコマンドを止める理由（流してよければ None）。"""
     text = re.sub(r"""\\\n|["'\\]""", "", command)  # 引用符や \ で名前を割った書き方を戻す
     text = _EXCLUDES.sub(" ", text)
     low = text.lower()
-    if LIVE_NAME in low:
+    if names_live(low, cwd):
         return LIVE_WHY
     if "claudecode" in low:
         return GUARD_WHY
     if "holdout" in low or re.search(r"--se?t?[= ]+all\b", low):
         return HELD_WHY
-    # eval/h*/ や ~/local* のように、* や ? で指した場合
+    # eval/h*/ のように、* や ? で指した場合
     for m in re.finditer(r"\beval/([^\s/;|&()]+)", low):
         if _GLOB_CHARS.search(m.group(1)) and fnmatch.fnmatch("holdout", m.group(1)):
             return HELD_WHY
-    home = re.escape(os.path.expanduser("~").lower())
-    for m in re.finditer(rf"(?:~|\$home|\$\{{home\}}|{home})/([^\s/;|&()]+)", low):
-        if _GLOB_CHARS.search(m.group(1)) and fnmatch.fnmatch(LIVE_NAME, m.group(1)):
-            return LIVE_WHY
-    # cd した後の hold*/ や loc*/ のように、名前の頭だけ書いた場合
+    # cd した後の hold*/ のように、名前の頭だけ書いた場合
     for seg in re.split(r"[\s/;|&()=:]+", low):
         if _GLOB_CHARS.search(seg) and _GLOB_CHARS.search(seg).start() >= 3:
-            for name, why in (("holdout", HELD_WHY), (LIVE_NAME, LIVE_WHY)):
-                if fnmatch.fnmatch(name, seg):
-                    return why
+            if fnmatch.fnmatch("holdout", seg):
+                return HELD_WHY
     return None
 
 
 def before(event: dict[str, Any]) -> str | None:
     tool, args, cwd = event.get("tool_name", ""), event.get("tool_input") or {}, event.get("cwd") or os.getcwd()
     if isinstance(args.get("command"), str):  # Bash, Monitor
-        reason = command_reason(args["command"])
+        reason = command_reason(args["command"], cwd)
         # eval/ や ~ に入ってから相対パスで指す場合
         return reason or path_reason(".", cwd)
     paths = [args.get(k) for k in ("file_path", "notebook_path", "path")]
