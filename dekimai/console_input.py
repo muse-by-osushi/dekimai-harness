@@ -17,7 +17,9 @@
 from __future__ import annotations
 
 import contextlib
+import difflib
 import os
+import re
 import select
 import sys
 import unicodedata
@@ -159,11 +161,35 @@ CHECKS: tuple[tuple[str, str, str], ...] = (
 )
 
 
-def _same(a: str, b: str) -> bool:
+def compare_sent(got: str, want: str) -> str:
+    """届いた文を、same（同じ）/ notation（表記だけ違う）/ cut（途中で切れた）/ other（別の文）に分ける。
+
+    「行きました」と「いきました」のように、違うところが漢字とかなだけなら最後まで届いているので、誤送信とは数えない。
+    """
     def norm(s: str) -> str:
         return "\n".join(x.strip() for x in unicodedata.normalize("NFKC", s).strip().splitlines())
 
-    return norm(a) == norm(b)
+    g, w = norm(got), norm(want)
+    if g == w:
+        return "same"
+    if g and w.startswith(g):
+        return "cut"
+    changed = [op for op in difflib.SequenceMatcher(None, g, w, autojunk=False).get_opcodes() if op[0] != "equal"]
+
+    def kana_for_kanji(op: tuple[str, int, int, int, int]) -> bool:
+        a, b = g[op[1]:op[2]], w[op[3]:op[4]]
+        return any(re.fullmatch(r"[ぁ-んァ-ヶー]+", x) and re.search(r"[一-龠々]", y) for x, y in ((a, b), (b, a)))
+
+    if all(kana_for_kanji(op) for op in changed):
+        return "notation"
+    for n in range(1, len(w)):  # かなで打ちかけて切れた文は、見本を頭から切ったものと比べる
+        head = difflib.SequenceMatcher(None, g, w[:n], autojunk=False).get_opcodes()
+        if g and all(op[0] == "equal" or kana_for_kanji(op) for op in head) and g[-1] == w[n - 1]:
+            return "cut"
+    return "other"
+
+
+SENT_LABELS = {"cut": "途中で切れた文", "other": "別の文"}
 
 
 def check_japanese_input() -> int:
@@ -194,15 +220,20 @@ def check_japanese_input() -> int:
                 break
             if got == "":
                 continue
-            if _same(got, want):
-                rows.append(f"{'OK' if not wrong else 'NG'} {name}: 送る前に届いた別の文 {len(wrong)} 件"
-                            + (f" {[w[:30] for w in wrong]}" if wrong else ""))
-                print("  届きました。\n" if not wrong else "  届きました（その前に別の文が届いています）。\n")
+            kind = compare_sent(got, want)
+            if kind in ("same", "notation"):
+                rows.append(f"{'OK' if not wrong else 'NG'} {name}: 先に届いた文 {len(wrong)} 件"
+                            + (f" {wrong}" if wrong else "")
+                            + (f"（表記だけ違う: {got[:30]}）" if kind == "notation" else ""))
+                if kind == "notation":
+                    print("  表記は違いますが、文は最後まで届いています。変換を決める Enter で届いたのなら、それは誤送信です。")
+                print("  届きました。\n" if not wrong else "  届きました（その前に、送る文と違う文が届いています）。\n")
                 break
-            wrong.append(got)
-            print(f"  届いた文: 「{got}」\n  送る文と違います。打っている途中で送られたのなら、それが誤送信です。もう一度どうぞ。")
+            wrong.append(f"{SENT_LABELS[kind]}「{got[:30]}」")
+            print(f"  届いた文: 「{got}」（{SENT_LABELS[kind]}）")
+            print("  変換を決める Enter で送られたのなら、それが誤送信です。もう一度どうぞ。")
             if len(wrong) >= 3:
-                rows.append(f"NG {name}: 3 回とも違う文が届いた {[w[:30] for w in wrong]}")
+                rows.append(f"NG {name}: 3 回とも違う文が届いた {wrong}")
                 print()
                 break
         if quit_now:

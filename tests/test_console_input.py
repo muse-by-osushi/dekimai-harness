@@ -1,5 +1,6 @@
 """コンソールの入力のテスト。本物の端末の代わりに pty を使う（日本語の変換そのものは Mac で確かめる）。"""
 
+import codecs
 import fcntl
 import os
 import pty
@@ -11,7 +12,7 @@ import time
 import unittest
 from pathlib import Path
 
-from dekimai.console_input import as_command, clean
+from dekimai.console_input import as_command, clean, compare_sent
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -28,6 +29,7 @@ class Terminal:
                                      start_new_session=True, close_fds=True,
                                      preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0))  # Ctrl+C が効くように
         os.close(slave)
+        self.decode = codecs.getincrementaldecoder("utf-8")("replace").decode  # 1 文字が 2 回に分かれて届いてもよいように
         self.out = ""
         self.seen = 0
 
@@ -40,7 +42,7 @@ class Terminal:
                 raise AssertionError(f"「{word}」が出ません: {self.out[self.seen:]!r}")
             if select.select([self.master], [], [], left)[0]:
                 try:
-                    self.out += os.read(self.master, 65536).decode("utf-8", errors="replace")
+                    self.out += self.decode(os.read(self.master, 65536))
                 except OSError:
                     if word not in self.out[self.seen:]:
                         raise AssertionError(f"「{word}」の前に終わりました: {self.out!r}") from None
@@ -104,7 +106,10 @@ class ReadMessageTest(unittest.TestCase):
         t = self.run_in_terminal("from dekimai.console_input import read_message\n"
                                  "try:\n    read_message('> ')\nexcept KeyboardInterrupt:\n    print('INT')\n")
         t.wait("> ")
-        t.keys("書きかけ\x03")
+        t.keys("書きかけ")
+        t.wait("書きかけ")
+        time.sleep(0.2)  # 人の手と同じく、文字が画面に出てから押す
+        t.keys("\x03")
         t.wait("INT")
 
 
@@ -159,20 +164,35 @@ class CheckToolTest(unittest.TestCase):
         t.wait("[1/5]")
         t.wait("> ")
         t.keys("今日は図書館に\r")  # 途中で送られた形
-        t.wait("送る文と違います")
+        t.wait("途中で切れた文")
         t.wait("> ")
         t.keys("今日は図書館に行きました\r")
         t.wait("[2/5]")
         t.wait("> ")
-        t.keys("やり直しました\r")
+        t.keys("やりなおしました\r")  # 表記だけの違いは、誤送信に数えない
+        t.wait("最後まで届いています")
         t.wait("[3/5]")
         t.wait("> ")
         t.keys("/skip\r")
         t.wait("[4/5]")
         t.wait("> ")
         t.keys("/quit\r")
-        t.wait("NG 漢字の変換: 送る前に届いた別の文 1 件")
+        t.wait("NG 漢字の変換: 先に届いた文 1 件")
         t.wait("OK 変換のやめ直し")
+
+
+class CompareSentTest(unittest.TestCase):
+    def test_notation_and_cut_are_told_apart(self):
+        want = "今日は図書館に行きました"
+        for got, kind in (("今日は図書館に行きました", "same"), ("今日は図書館にいきました", "notation"),
+                          ("今日は図書館に", "cut"), ("今日は", "cut"), ("今日はとしょかんに", "cut"),
+                          ("きょうはとしょかんにいきました", "notation"), ("今日は図書館で行きました", "other")):
+            with self.subTest(got):
+                self.assertEqual(compare_sent(got, want), kind)
+        self.assertEqual(compare_sent("東京都", "東京"), "other")
+        self.assertEqual(compare_sent("日曜の朝１０時", "日曜の朝10時"), "same")
+        self.assertEqual(compare_sent("日曜の10時", "日曜の朝10時"), "other")
+        self.assertEqual(compare_sent("牛乳", "牛乳\n卵\nパン"), "cut")
 
 
 class CleanTest(unittest.TestCase):
