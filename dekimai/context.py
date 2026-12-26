@@ -176,6 +176,8 @@ class ContextBuilder:
     """``dekimai.memory.MemoryStore``（``text()`` があればよい）。"""
     max_memo_lines: int = DEFAULT_MAX_LINES
     max_memo_chars: int = DEFAULT_MAX_CHARS
+    preface: str = ""
+    """決まりごとのすぐ後ろに足す、ハーネスからの短い事実（いまの頭の名前など）。"""
 
     @property
     def budget(self) -> int | None:
@@ -218,7 +220,7 @@ class ContextBuilder:
         from dekimai.reader import Page, page_message
 
         budget = self.budget_for(mode)
-        prompt = load_prompt(self.prompts_dir, mode)
+        prompt = "\n\n".join(x for x in (load_prompt(self.prompts_dir, mode), self.preface.strip()) if x)
         memo_text = self.memory.text()
         letter_msg = {"role": "user", "content": render_letter(letter)}
         tools_block = tools_text.strip()

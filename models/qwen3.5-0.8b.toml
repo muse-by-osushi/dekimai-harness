@@ -1,0 +1,28 @@
+# 小さい頭の候補: qwen3.5:0.8b（Ollama の一覧で約 1.2GB）。今の頭と同じ系列なので、比べる相手にする。
+# 値は qwen3.5-4b と同じにしてある（違うのは頭だけ、にして比べるため）。
+
+name = "qwen3.5-0.8b"
+endpoint = "http://localhost:11434/v1/"
+model = "qwen3.5:0.8b"
+server = "ollama"
+console_tools = false          # 評価の権限の分類が 100% になるまで、コンソールでは道具を渡さない
+context_limit = 4096
+reasoning_effort = "none"
+tool_calls = "in_reply_json"
+repairs = ["fenced_directives", "call_directives", "fullwidth_quotes", "strip_prose", "trailing_comma", "json_repair", "name_dictionary", "hanzi_check"]
+max_tools_shown = 5
+keep_alive = "5m"
+
+on_thinking = "stop"
+max_thinking_chars = 1000
+load_timeout_seconds = 120
+retries = 2
+temperature = 0.2
+
+[max_tokens]
+madoguchi = 300
+sagyo = 800
+
+[max_seconds]
+madoguchi = 30
+sagyo = 120

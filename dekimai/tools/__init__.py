@@ -125,7 +125,8 @@ def tool_score(tool: Tool, task_hint: str) -> int:
     return score
 
 
-def select_tools(mode: str, task_hint: str = "", limit: int = 5, prefer: tuple[str, ...] = ()) -> list[Tool]:
+def select_tools(mode: str, task_hint: str = "", limit: int = 5, prefer: tuple[str, ...] = (),
+                 hide: frozenset[str] = frozenset()) -> list[Tool]:
     """そのモードとタスクで見せる道具を選ぶ。
 
     小さいモデルは道具が多いと選び間違えるので、窓口モードは 2 個まで、
@@ -134,9 +135,10 @@ def select_tools(mode: str, task_hint: str = "", limit: int = 5, prefer: tuple[s
     選び方: 手紙に hints の言葉が出てくる道具を先に（多い順）、残りは許可リストの順で埋める。
     見せる順番は許可リストの順に戻す（毎回並びが変わらないように）。
     ``prefer`` の道具は、手紙の言葉とは別に 1 点足す（作業フォルダのファイルを名指しした手紙のファイルの道具など）。
+    ``hide`` の道具は、選ぶ前に外す（コンソールの試作で、届かない兄への質問を見せないため）。
     """
     cap = 2 if mode == "madoguchi" else limit
-    candidates = [t for t in all_tools() if mode in t.modes]
+    candidates = [t for t in all_tools() if mode in t.modes and t.name not in hide]
     order = {t.name: i for i, t in enumerate(candidates)}
     ranked = sorted(candidates, key=lambda t: (-(tool_score(t, task_hint) + (t.name in prefer)), order[t.name]))
     chosen = ranked[:cap]

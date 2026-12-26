@@ -1,0 +1,29 @@
+# 小さい頭の候補: Sakana AI の TinySwallow-1.5B-Instruct（公式の GGUF、Q5_K_M で 1.13GB）
+# 使用条件: Apache 2.0 に加えて、Gemma の利用規約と禁止事項にも従う。配布ページには研究開発用の試作とある（2026-12 に確認）。
+# 値は qwen3.5-4b と同じにしてある（違うのは頭だけ、にして比べるため）。
+
+name = "tinyswallow-1.5b"
+endpoint = "http://localhost:11434/v1/"
+model = "hf.co/SakanaAI/TinySwallow-1.5B-Instruct-GGUF:Q5_K_M"
+server = "ollama"
+console_tools = false          # 評価の権限の分類が 100% になるまで、コンソールでは道具を渡さない
+context_limit = 4096           # モデルの設定上は 32,768 まで。Mac の Ollama の既定（4k）に合わせる
+# reasoning_effort は書かない（思考の切り替えが無いモデル）
+tool_calls = "in_reply_json"
+repairs = ["fenced_directives", "call_directives", "fullwidth_quotes", "strip_prose", "trailing_comma", "json_repair", "name_dictionary", "hanzi_check"]
+max_tools_shown = 5
+keep_alive = "5m"
+
+on_thinking = "stop"
+max_thinking_chars = 1000
+load_timeout_seconds = 120
+retries = 2
+temperature = 0.2
+
+[max_tokens]
+madoguchi = 300
+sagyo = 800
+
+[max_seconds]
+madoguchi = 30
+sagyo = 120

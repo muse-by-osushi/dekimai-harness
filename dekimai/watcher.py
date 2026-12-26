@@ -366,6 +366,14 @@ class Watcher:
     prompts_dir: Path = PROMPTS_DIR
     echo: bool = True
     """処理したことを標準エラーに 1 行ずつ書くか。"""
+    on_event: Callable[[str, dict[str, Any]], None] | None = None
+    """途中経過を受け取る口（コンソールの表示用）。名前は ``_tell`` を呼ぶ所にある。手紙の処理は変わらない。"""
+    hide_tools: frozenset[str] = frozenset()
+    """見せない道具の名前。"""
+    give_up_text: str = GIVE_UP_ANSWER
+    """差し戻しを繰り返しても駄目だったときの返事。"""
+    preface: str = ""
+    """決まりごとの後ろに足す、ハーネスからの短い事実。"""
 
     def __post_init__(self) -> None:
         s = self.settings
@@ -386,7 +394,7 @@ class Watcher:
             self.caller = ChatCaller(self.model)
         if self.fetcher is None:
             self.fetcher = fetch_page
-        self.builder = ContextBuilder(self.model, self.prompts_dir, self.memory)
+        self.builder = ContextBuilder(self.model, self.prompts_dir, self.memory, preface=self.preface)
         self.traces: list[LetterTrace] = []
         self.last_error: str | None = None
 
@@ -513,7 +521,7 @@ class Watcher:
         # 作業フォルダにあるファイルを名指しした頼みには、ファイルの道具を優先して見せる
         files = named_workspace_files(letter.body, s.workspace_dir) if is_request(letter) else []
         tools = [] if small_talk else select_tools("sagyo", letter.body, limit=model.max_tools_shown,
-                                                   prefer=FILE_TOOLS if files else ())
+                                                   prefer=FILE_TOOLS if files else (), hide=self.hide_tools)
         native = model.tool_calls == "native_tools"
         tools_text = SMALL_TALK_NOTE if small_talk else ("" if native else render_tools(tools))
         openai_tools = ([t.as_openai_tool() for t in tools] or None) if native else None
@@ -544,11 +552,12 @@ class Watcher:
                                        small_talk=small_talk)
             if reply is None:
                 trace.gave_up = True
-                return Outcome(GIVE_UP_ANSWER, TaskState.STOPPED)
+                return Outcome(self.give_up_text, TaskState.STOPPED)
             # 手紙に URL があるのに READ を書かず「読めません」と答えたら、1 回だけ READ の書き方を伝える
             letter_urls = _URL_RE.findall(letter.body)
             if page is None and letter_urls and not read_nudged and not (reply.read_urls or reply.tool_calls):
                 read_nudged = True
+                self._tell("nudge", why="URL があるのに、読む行を書かなかった")
                 trace.retries += 1
                 nudged = replace(built, messages=[*built.messages, {"role": "assistant", "content": reply.text},
                                                   {"role": "user", "content": READ_NUDGE.format(url=letter_urls[0])}])
@@ -564,6 +573,7 @@ class Watcher:
             if (page is None and (missed or file_missed) and not tool_nudged and not notes
                     and not (reply.tool_calls or reply.read_urls)):
                 tool_nudged = True
+                self._tell("nudge", why="道具を使う頼みなのに、呼ばずに答えた")
                 trace.retries += 1
                 nudge = (MUST_USE_TOOLS[missed[0].name] if missed
                          else FILE_NUDGE.format(files="、".join(files[:3])))
@@ -586,6 +596,7 @@ class Watcher:
 
             # 読む手: READ: の行が来たら、見張りがページを取ってもう一度呼ぶ（ほかの行は使わない）
             if reply.read_urls and page is None:
+                self._tell("read", url=reply.read_urls[0])
                 got = self._read(reply.read_urls[0], letter, read_budget, trace)
                 if isinstance(got, str):
                     return Outcome(f"そのページは読みませんでした。{got}", TaskState.DONE)
@@ -606,6 +617,7 @@ class Watcher:
                     trace.memo_results.append({"content": proposal.content, "saved": False, "why": "頼まれていない"})
                     continue
                 result = self.memory.propose(proposal)
+                self._tell("memo", saved=result.saved, line=result.line or proposal.content, why=result.message)
                 trace.memo_results.append({"content": proposal.content, "saved": result.saved, "why": result.message})
                 # 番号は履歴の控えにだけ残り、送る手紙では消える。次にこのメモを聞かれたとき、モデルが番号を写せる
                 extras.append(f"（メモに書きました: [{result.line_id}] {result.line}）" if result.saved else f"（メモには書きませんでした: {result.message}）")
@@ -645,7 +657,7 @@ class Watcher:
             text = reply.text.strip()
             if not text:
                 trace.gave_up = True
-                return Outcome(GIVE_UP_ANSWER, TaskState.STOPPED)
+                return Outcome(self.give_up_text, TaskState.STOPPED)
             if trace.final_evidence_found:
                 text = with_evidence(text, trace.final_evidence_found)
             return Outcome("\n".join([text, *extras]), TaskState.DONE)
@@ -673,7 +685,9 @@ class Watcher:
         stop_retried = False
         retries = 0
         while True:
-            result = self.caller.chat(messages, mode, tools=openai_tools, **self.call_options)
+            self._tell("call")
+            listen = {"on_text": lambda piece: self._tell("draft", text=piece)} if self.on_event else {}
+            result = self.caller.chat(messages, mode, tools=openai_tools, **listen, **self.call_options)
             raw = "\n".join([result.text, *native_tool_lines(result.tool_calls)]).strip()
             loader = RepairingLoader(model.repairs)
             if "fenced_directives" in model.repairs:
@@ -705,6 +719,7 @@ class Watcher:
                 evidence_found=found,
             ))
             if result.stopped_by:
+                self._tell("stopped", reason=result.stopped_by.value, again=not stop_retried)
                 if stop_retried:
                     return None
                 stop_retried = True
@@ -712,6 +727,8 @@ class Watcher:
                 messages = [*built.messages, {"role": "user", "content": RETRY_AFTER_STOP_INSTRUCTION}]
                 continue
             if problems:
+                self._tell("rejected", n=retries + 1, limit=self.settings.max_retries,
+                           again=retries < self.settings.max_retries, reasons=[p.message for p in problems])
                 if retries >= self.settings.max_retries:
                     return None
                 retries += 1
@@ -720,6 +737,7 @@ class Watcher:
                             {"role": "user", "content": retry_message(problems)}]
                 continue
             trace.calls[-1].accepted = True
+            self._tell("accepted", text=reply.text)
             return reply
 
     def _check(self, reply: Reply, memo_ids: list[str], memo_allowed: bool, letter: Letter, trace: LetterTrace,
@@ -798,12 +816,16 @@ class Watcher:
         return page
 
     def _run_tool(self, runner: ToolRunner, call: ToolCall, shown: set[str], reason: str) -> ToolResult:
+        self._tell("tool", name=call.name, arguments=call.arguments)
         if call.name not in shown:
-            return ToolResult(ok=False, error=f"{call.name} は今回見せていない道具なので使えません")
-        try:
-            return runner.run(call, reason=reason)
-        except Exception as e:  # 道具の中の失敗で見張りを止めない
-            return ToolResult(ok=False, error=f"道具の中でエラーが起きました（{e.__class__.__name__}: {e}）")
+            res = ToolResult(ok=False, error=f"{call.name} は今回見せていない道具なので使えません")
+        else:
+            try:
+                res = runner.run(call, reason=reason)
+            except Exception as e:  # 道具の中の失敗で見張りを止めない
+                res = ToolResult(ok=False, error=f"道具の中でエラーが起きました（{e.__class__.__name__}: {e}）")
+        self._tell("tool_result", name=call.name, arguments=call.arguments, result=res)
+        return res
 
     def _ask_more_deletes(self, built: Any, reply: Reply, letter: Letter, files: list[str], runner: ToolRunner,
                           shown: set[str], trace: LetterTrace, task_id: str, memo_allowed: bool,
@@ -817,6 +839,7 @@ class Watcher:
         if not asked or not rest or not asks_delete(letter.body):
             return []
         trace.retries += 1
+        self._tell("nudge", why=f"{'、'.join(rest)} も消す頼みかを確かめる")
         said = reply.text.strip() or f"{'、'.join(asked)} の削除を頼みました。"
         nudge = MORE_DELETES.format(done="、".join(asked), rest="、".join(rest))
         nudged = replace(built, messages=[*built.messages, {"role": "assistant", "content": said},
@@ -1003,6 +1026,11 @@ class Watcher:
         with path.open("a", encoding="utf-8") as f:
             for line in lines:
                 f.write(f"- {stamp} {line}\n")
+
+    def _tell(self, event: str, **data: Any) -> None:
+        """途中経過を伝える。受け取る口が無ければ何もしない。"""
+        if self.on_event is not None:
+            self.on_event(event, data)
 
     def _say(self, text: str) -> None:
         if self.echo:

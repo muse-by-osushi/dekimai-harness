@@ -11,6 +11,7 @@ dist/
 dekimai-data/
 settings.toml
 eval/results/
+dekimai-console/
 
 # macOS
 .DS_Store

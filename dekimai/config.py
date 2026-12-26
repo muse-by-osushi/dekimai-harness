@@ -86,6 +86,10 @@ class ModelConfig:
     評価では呼ぶ側が 0 にする。"""
     top_p: float | None = None
     """普段の会話の top_p。書かなければ送らない（Ollama の Modelfile の説明では既定 0.9）。"""
+    server: str | None = None
+    """モデルを動かしているサーバーの種類。``ollama`` ならコンソールがモデルを載せ下ろしする。書かなければ何もしない。"""
+    console_tools: bool = False
+    """コンソールで道具を渡してよい頭か。評価の権限の分類が 100% の頭だけ true にする。"""
     extra: dict[str, Any] = field(default_factory=dict)
     """上に無い、モデル固有の値。"""
 
@@ -244,6 +248,14 @@ def _require(raw: dict[str, Any], key: str, path: Path) -> Any:
     return raw[key]
 
 
+def _bool(raw: dict[str, Any], key: str, default: bool, path: Path) -> bool:
+    """true か false だけを受け付ける（``"false"`` と書いた文字列が true にならないように）。"""
+    value = raw.get(key, default)
+    if not isinstance(value, bool):
+        raise ConfigError(f"{path}: {key} は true か false です")
+    return value
+
+
 def load_model_config(path: Path) -> ModelConfig:
     """モデル設定ファイル（TOML）を読む。"""
     raw = _read_toml(path)
@@ -252,7 +264,7 @@ def load_model_config(path: Path) -> ModelConfig:
         "reasoning_effort", "tool_calls", "repairs", "max_tools_shown", "keep_alive",
         "on_thinking", "max_thinking_chars", "load_timeout_seconds", "retries",
         "retry_backoff_seconds", "chars_per_token", "expect_japanese", "api_key_env",
-        "temperature", "top_p",
+        "temperature", "top_p", "server", "console_tools",
     }
     tool_calls = raw.get("tool_calls", "in_reply_json")
     if tool_calls not in ("in_reply_json", "native_tools"):
@@ -288,6 +300,8 @@ def load_model_config(path: Path) -> ModelConfig:
         api_key_env=raw.get("api_key_env"),
         temperature=float(raw["temperature"]) if "temperature" in raw else None,
         top_p=float(raw["top_p"]) if "top_p" in raw else None,
+        server=raw.get("server"),
+        console_tools=_bool(raw, "console_tools", False, path),
         extra={k: v for k, v in raw.items() if k not in known},
     )
 

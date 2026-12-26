@@ -14,7 +14,7 @@
 
 - **確かめ用の問題（`eval/holdout/`）** は読まない、変えない、回さない。回すのは持ち主。検索は `dekimai/` や `eval/cases/` のように場所を絞る。
 - **実機のフォルダ** は読まない、変えない、動かさない。いま動いているのは `~/dekimai-live`（コード）と `~/dekimai-data`（メモ・手紙・記録）で、`~/local-brother` は戻すときのために残してある。
-- `python3 -m dekimai` は、`--settings` を省くと実機の `~/dekimai-data` を使う。試すときは、別の場所の設定ファイルを `--settings` で渡す（Claude Code の中では、省くと止まる）。
+- `python3 -m dekimai` は、`--settings` を省くと実機の `~/dekimai-data` を使う。試すときは、別の場所の設定ファイルを `--settings` で渡す（Claude Code の中では、省くと止まる）。`console` だけは、省くと試作用の `~/dekimai-console` を使う。
 - フックに止められたら、別の書き方で避けずに、そのことを報告する。
 
 ## 確かめ方

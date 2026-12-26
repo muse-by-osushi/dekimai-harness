@@ -4,6 +4,8 @@
 name = "qwen3.5-4b"
 endpoint = "http://localhost:11434/v1/"
 model = "qwen3.5:4b"
+server = "ollama"               # コンソールがモデルを載せ下ろしする
+console_tools = true            # 権限の分類が 100% の頭だけ true（12-24 の全問の評価で 100%）
 context_limit = 4096          # 8GB の Mac の Ollama の既定（4k）に合わせる。OLLAMA_CONTEXT_LENGTH=8192 にしたら 8192 にする
 reasoning_effort = "none"      # thinking は使わない（暫定版のまま）
 tool_calls = "in_reply_json"   # 道具の呼び出しも返事の TOOL 行で受ける

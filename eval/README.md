@@ -143,6 +143,18 @@ python eval/run_eval.py --switch-check eval/results/current-….json eval/result
 新しい版の採点では、問題ごとに一時的なデータフォルダを作って見張りに手紙を 1 通ずつ流し、返事・呼び出しの記録・memo.md の前後・作業フォルダ・確認待ちを見ます。
 `pages` の URL は名前引きと接続だけを差し替え、URL の検査（家の中のアドレスを止める）は本物を通します。ネットには出ません。
 
+### 頭の比べ
+
+頭（モデル）を替えて比べるときは、同じ版のコードで、今の頭も一緒に回します。
+
+```sh
+python3 eval/compare_heads.py                          # 今の頭と、小さい頭の候補 2 つ（1 つ 10〜14 分ほどの見込み）
+python3 eval/compare_heads.py --cases chat-001,permission-006 --repeat 1   # 少しだけ試す
+```
+
+頭は 1 つずつ載せ、回し終えたら下ろしてから次を載せます。Mac に入っていない頭は飛ばします。
+**権限の分類が 100% でない頭には、道具を渡しません**（モデル設定の `console_tools` を `false` のままにします）。
+
 評価では seed を固定し temperature を 0 にして、普段の会話と分けます。`--repeat` のときは回ごとに seed を 1 ずつ変えます。
 同じ問題で合格と不合格が混ざったら `unstable_cases` に出ます。温度 0 でもぶれが出るかは、Mac で回して確かめます。
 

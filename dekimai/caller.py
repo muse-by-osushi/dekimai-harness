@@ -206,12 +206,17 @@ class ChatCaller:
         tools: list[dict[str, Any]] | None = None,
         seed: int | None = None,
         temperature: float | None = None,
+        on_text: Callable[[str | None], None] | None = None,
     ) -> CallResult:
         """モデルを呼び、打ち切りを見張りながら全文を受け取る。
 
         打ち切りは失敗ではなく、``stopped_by`` に理由を入れて返す（やり直すかは呼んだ側が決める。
         短い指示は ``guard.stop.RETRY_AFTER_STOP_INSTRUCTION``）。
         呼べなかったときは、やり直しを使い切ってから ``CallerError`` を投げる。
+
+        ``on_text`` は、届いた答えの文字をその場で受け取る口（コンソールの下書きの表示用）。
+        呼び始めるたびに None を 1 回渡すので、受け取る側はそこで前の分を捨てる。検査の前の文字なので、
+        返事として扱ってはいけない。思考は渡さない。
         """
         payload = build_payload(self.config, messages, mode, json_schema, tools, seed, temperature)
         started = self._clock()
@@ -219,7 +224,9 @@ class ChatCaller:
         while True:
             attempts += 1
             try:
-                result = self._call_once(payload, mode)
+                if on_text is not None:
+                    on_text(None)
+                result = self._call_once(payload, mode, on_text)
             except CallerError as e:
                 if not e.retryable or attempts > self.config.retries:
                     if e.retryable and attempts > 1:
@@ -282,7 +289,8 @@ class ChatCaller:
         return CallerError("http", f"サーバーがエラーを返しました（{status}）: {detail}", status=status,
                            retryable=retryable)
 
-    def _call_once(self, payload: dict[str, Any], mode: Mode) -> CallResult:
+    def _call_once(self, payload: dict[str, Any], mode: Mode,
+                   on_text: Callable[[str | None], None] | None = None) -> CallResult:
         resp = self._open(payload)
         # 時間の見張りは返事が届き始めてから数える（モデルの読み込みは load_timeout_seconds で見る）
         guard = StopGuard(
@@ -329,6 +337,8 @@ class ChatCaller:
                     stopped = take_thinking(thought)
                     if stopped:
                         break
+                    if on_text is not None and answer:
+                        on_text(answer)
                     stopped = guard.feed(answer, self._clock())
                     if stopped:
                         break

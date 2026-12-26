@@ -61,6 +61,7 @@
 | 記憶 | memo.md を 1 行 1 メモで持ち、常駐・普通・一時の 3 段で選んで渡す | `dekimai/memory.py` |
 | タスクと見回り | 仕事ごとの状態と、毎朝のまとめ | `dekimai/tasks.py`, `dekimai/scheduler.py` |
 | 記録と評価 | 呼び出し 1 回ごとの全記録と、評価セットによる採点 | `dekimai/log.py`, `eval/` |
+| コンソール（試作） | ターミナルの 1 発言を手紙 1 通として見張りの処理に通し、下書き・道具・確認を見せる。モデルの載せ下ろしと記録もする | `dekimai/console*.py`, `dekimai/ollama.py` |
 | Zingularity | 1 日 2 回巡回して投稿案を確認フォルダに置き、持ち主が送ると決めた案だけを送る | `dekimai/zing/` |
 
 ## ディレクトリ構成
@@ -95,21 +96,29 @@ dekimai-harness/
 │   ├── tasks.py            # タスク表と状態
 │   ├── scheduler.py        # 朝のまとめなどの見回り
 │   ├── log.py              # 記録
+│   ├── console.py          # コンソールの入口（試作）。画面、コマンド、y/N
+│   ├── console_input.py    # 日本語入力と確認の読み取り（1 つだけでも動く）
+│   ├── console_metrics.py  # 読み込みと解放の秒数、Mac のメモリの記録
+│   ├── ollama.py           # モデルの載せ下ろし
 │   └── zing/               # Zingularity の巡回・投稿案の検査・送る（持ち主が決めたときだけ）
 ├── models/                 # モデル設定
 │   ├── qwen3.5-4b.toml
+│   ├── qwen3.5-0.8b.toml   # 小さい頭の候補
+│   ├── tinyswallow-1.5b.toml  # 小さい頭の候補
 │   └── muse-glimmer-30b.toml
 ├── prompts/                # 窓口モード・作業モードの決まり
 ├── docs/
 │   ├── letters.md          # 兄 Muse 向けの手紙の書き方
 │   ├── ollama-mac.md       # Mac で呼び出し器を試す手順
 │   ├── memo-mac.md         # Mac でメモを入れて話す手順
+│   ├── console-mac.md      # Mac でコンソールを試し、読み込みと解放を測る手順
 │   ├── watcher-mac.md      # Mac で見張りを試し、今の版と比べる手順
 │   └── zingularity-mac.md  # Mac で Zingularity に投稿案を出す手順
 ├── examples/               # memo.md の書き方の例（架空の名前と予定）
 ├── eval/
 │   ├── cases/              # 評価セット（1 問 1 ファイル）。改善の循環で使う
 │   ├── holdout/            # 確かめ用の問題。改善の循環では使わない
+│   ├── compare_heads.py    # 頭を替えて同じ評価セットで比べる
 │   └── run_eval.py         # 採点して前回と比べる
 ├── launchd/                # macOS の見回り設定のひな形
 └── tests/
@@ -154,6 +163,7 @@ python3 -m dekimai talk "映画はいつ？" # メモを入れて 1 回話し、
 python3 -m dekimai letter "映画はいつ？" # 試しの手紙を mailbox/in/ に置く
 python3 -m dekimai once        # 郵便受けを 1 回だけ処理する（返事は mailbox/out/ に置かれる）
 python3 -m dekimai run         # 見張りを動かし続ける
+python3 -m dekimai console     # ターミナルで直接話す（試作。実機とは別のデータフォルダ）
 python3 -m dekimai zing patrol # Zingularity を巡回して投稿案を置く（送らない）
 python3 -m dekimai zing try    # 投稿案を試し書きして話し方を見る（つながず、置かない）
 python3 -m dekimai zing send z0001   # 案を見せて、y と答えたら 1 件だけ送る
@@ -166,7 +176,8 @@ python3 eval/run_eval.py --set holdout --save   # 確かめ用の問題だけ採
 
 Mac の Ollama で呼び出し器を試す手順は [docs/ollama-mac.md](docs/ollama-mac.md)、メモを入れて話す手順は [docs/memo-mac.md](docs/memo-mac.md)、
 見張りを試して評価セットで今の版と比べる手順は [docs/watcher-mac.md](docs/watcher-mac.md)、
-Zingularity に投稿案を出す手順は [docs/zingularity-mac.md](docs/zingularity-mac.md) にあります。
+Zingularity に投稿案を出す手順は [docs/zingularity-mac.md](docs/zingularity-mac.md)、
+コンソールで直接話す手順は [docs/console-mac.md](docs/console-mac.md) にあります。
 
 ## 今の版からの移行
 
@@ -265,6 +276,8 @@ Glimmer は 8GB の Mac には載らないので、入れ替えは大きいメ�
 | `load_timeout_seconds` | 最初の返事まで待つ秒数（モデルの読み込みを含む） |
 | `retries`, `retry_backoff_seconds` | つながらない・時間切れ・サーバーの一時的なエラーのときのやり直し |
 | `tool_calls` | `native_tools` のときだけ OpenAI 形式の tools を送る |
+| `server` | モデルを動かすサーバーの種類。`ollama` ならコンソールが載せ下ろしする |
+| `console_tools` | コンソールで道具を渡してよいか。権限の評価が 100% の頭だけ `true` |
 | `api_key_env` | API キーを入れた環境変数の名前（Ollama なら要らない） |
 
 モデル名の間違いのように、やり直しても直らないエラーはすぐに分かる言葉で返します。
