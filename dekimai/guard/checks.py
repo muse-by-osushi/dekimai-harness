@@ -1,7 +1,7 @@
 """検査: 形式・根拠・表記を調べ、直すか差し戻すかを決める。
 
 - 形の検査: 頭の行（MEMO / TOOL / READ）が読めるか、文章の長さ。
-- 中身の検査: 根拠の番号がメモに実在するか、約束に日時があるか、書いていないメモを書いたと言っていないか、
+- 中身の検査: 約束に日時があるか、書いていないメモを書いたと言っていないか、
   MEMO の行の例を写しただけでないか。
 - 表記の検査: 固有名詞の辞書と 1 文字違いの語（「テニス」→「デニス」）、
   日本語に無い簡体字（「之约」の「约」など）。自動では直さず差し戻す。
@@ -55,18 +55,6 @@ def check_length(reply: Reply, max_chars: int = 400) -> list[Problem]:
 
 # ---------- 中身の検査 ----------
 
-def check_evidence(reply: Reply, memory_ids: Iterable[str]) -> list[Problem]:
-    """文章に書かれた根拠の番号がメモに実在するかを調べる。無い番号は差し戻す。
-
-    確信度の自己申告はやめたので、根拠の無い断定を見分けるのは評価セットの「分からないと言える」で測る。
-    """
-    known = set(memory_ids)
-    missing = [e for e in reply.evidence if e not in known]
-    if missing:
-        return [Problem("evidence", f"根拠の番号 {', '.join(missing)} はメモにありません")]
-    return []
-
-
 def check_promises_have_when(reply: Reply, ask: str = "兄") -> list[Problem]:
     """約束の提案に「いつ」が無いか、日付の形でなければ差し戻す（例の YYYY-MM-DD の写しもここで止まる）。"""
     problems = [
@@ -86,19 +74,19 @@ MEMO_HOW_TO = ('次の行に MEMO: {"kind": "fact", "content": "覚えること"
 
 
 def check_memo_claim(reply: Reply, asked: bool, can_save: bool, backed: bool = False,
-                     small_talk: bool = False) -> list[Problem]:
+                     small_talk: bool = False, known: bool = False) -> list[Problem]:
     """メモに残らないのに「メモしました」と言う返事を差し戻す。
 
     ``asked``: 手紙がメモを頼んでいるか。``can_save``: この回の ``MEMO:`` の行は保存されるか
     （頼まれていない手紙と、ページを読んだ回は保存しない）。
     ``backed``: この手紙でもう書いた（道具の往復の前の回で書いた、作業フォルダにメモのファイルを作った）か。
 
-    頼まれていない手紙で、確かめた根拠の番号を付けて「前にメモしました [m3]」と言うのは、今あるメモの話なので止めない。
-    番号が実在するかは ``check_evidence`` が見る。
+    ``known``: 答えの中身が、今あるメモの 1 行に見つかったか（``guard.support``）。頼まれていない手紙で
+    「前にメモしました。火曜が休みです」と言うのは、今あるメモの話なので止めない。
     """
     if backed or (reply.memo_proposals and can_save) or not claims_memo(reply.text, asked):
         return []
-    if not asked and reply.evidence:
+    if not asked and known:
         return []
     if any(e.directive == "MEMO" for e in reply.errors) or check_leftover_directives(reply):
         return []  # 行はあるが読めない。check_directives か check_leftover_directives が書き方を伝える
@@ -110,9 +98,9 @@ def check_memo_claim(reply: Reply, asked: bool, can_save: bool, backed: bool = F
                         + "。約束の日付が分からなければ、メモしたとは書かずに「いつですか」と聞いてください")]
     if can_save:
         return [Problem("memo_claim", "MEMO: の行が無いので、メモには何も書かれていません。前からメモにあることなら"
-                        "「メモに書いてあります」と番号を付けて答えてください。これから書くなら、" + MEMO_HOW_TO)]
+                        "「メモに書いてあります」と答えてください。これから書くなら、" + MEMO_HOW_TO)]
     return [Problem("memo_claim", "この返事ではメモに書けません。「メモしました」とは書かずに答えてください。"
-                    "前からメモにあることなら「メモに書いてあります」と番号を付けてください")]
+                    "前からメモにあることなら「メモに書いてあります」と書いてください")]
 
 
 def check_examples(reply: Reply) -> list[Problem]:

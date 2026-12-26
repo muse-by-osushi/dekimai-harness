@@ -219,14 +219,14 @@ class TurnTest(ConsoleBase):
         self.assertIn("手紙が届きません", self.caller.calls[0][0]["content"])
 
     def test_rejection_is_shown_and_reply_marks_the_change(self):
-        c = self.console("図書館は月曜が休みです [m99]。", "図書館の休みは分かりません。")
+        c = self.console("図書館は月曜が休みとメモしました。", "図書館の休みは分かりません。")
         c.turn("図書館の休みは？")
-        self.assertRegex(self.text(), r"下書きを差し戻し 1/2: 根拠の番号 m99")
+        self.assertRegex(self.text(), r"下書きを差し戻し 1/2: この返事ではメモに書けません")
         self.assertIn("■ 返事（下書きから確定。差し戻しのあと書き直した文です）\n図書館の休みは分かりません。", self.text())
         self.assertNotIn("月曜が休みです", self.text())
 
     def test_give_up_does_not_promise_muse(self):
-        c = self.console(*["休みです [m99]。"] * 3)
+        c = self.console(*["メモしました。"] * 3)
         c.turn("図書館の休みは？")
         self.assertIn("✕ 差し戻し 2 回でも通りませんでした", self.text())
         self.assertIn(GIVE_UP_TEXT, self.text())
@@ -236,9 +236,9 @@ class TurnTest(ConsoleBase):
         memo = self.settings.memory_dir / "memo.md"
         memo.write_text(memo.read_text(encoding="utf-8") + "事実: 近所の図書館は月曜が休み\n", encoding="utf-8")
         n = parse_memo(memo.read_text(encoding="utf-8"))[-1].id
-        c = self.console(f"月曜です [{n}]。")
+        c = self.console("月曜です。")
         c.turn("図書館の休みは？")
-        self.assertIn(f"根拠 {n}: 事実: 近所の図書館は月曜が休み", self.text())
+        self.assertIn(f"もとにしたメモ {n}: 事実: 近所の図書館は月曜が休み", self.text())
         self.assertIn("\n月曜です。\n", self.text())
 
     def test_interrupt_leaves_nothing_behind_and_next_turn_works(self):

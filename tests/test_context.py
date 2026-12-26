@@ -77,8 +77,8 @@ class BuildTest(unittest.TestCase):
         # 決まりごと → メモ → 道具 → タスクの経過 の順
         positions = [system.index(s) for s in ("作業モードの決まり", "## あなたのメモ", "## 使える道具", "## このタスクの経過")]
         self.assertEqual(positions, sorted(positions))
-        self.assertIn("[m1] わたしの名前はデキマイ。", system)
-        self.assertIn("[m3] 約束: ソウタさんと映画を見る（いつ: 2027-01-10）", system)
+        self.assertIn("- わたしの名前はデキマイ。", system)
+        self.assertIn("- 約束: ソウタさんと映画を見る（いつ: 2027-01-10）", system)
         self.assertIn("[~]", MEMO)
         self.assertNotIn("[!]", system)  # 印は外して渡す
         self.assertEqual(msgs[-1]["content"], "兄の Muse からの手紙（質問）:\nソウタさんと映画を見るのはいつ？")
@@ -196,7 +196,7 @@ class PageTest(unittest.TestCase):
         self.assertLess(built.page_chars, len(page.text))
         self.assertIn("途中で切っています", built.messages[-1]["content"])
         self.assertLessEqual(built.estimated_tokens, built.budget)
-        self.assertIn("[m1] わたしの名前はデキマイ。", built.messages[0]["content"])  # 常駐は残る
+        self.assertIn("- わたしの名前はデキマイ。", built.messages[0]["content"])  # 常駐は残る
 
     def test_page_never_enters_history(self):
         # 履歴は手紙のファイルから作るので、ページの本文は入らない

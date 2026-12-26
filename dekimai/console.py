@@ -461,12 +461,8 @@ class Console:
         self.screen.line(f"■ 返事（下書きから確定{how}）" if self._draft else "■ 返事")
         self.screen.line(final)
         texts = {x.id: x.text for x in parse_memo(self.watcher.memory.text())}
-        for i in dict.fromkeys(trace.final_evidence):
-            if i in texts:
-                self.screen.line(f"  根拠 {i}: {short(texts[i])}")
         if trace.final_evidence_found in texts:
-            self.screen.line(f"  番号は書いていませんが、近いメモ {trace.final_evidence_found}: "
-                             f"{short(texts[trace.final_evidence_found])}")
+            self.screen.line(f"  もとにしたメモ {trace.final_evidence_found}: {short(texts[trace.final_evidence_found])}")
         self.screen.line(f"  （{seconds:.1f} 秒）")
 
     # ---- 確認 ----

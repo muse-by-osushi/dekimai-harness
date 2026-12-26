@@ -3,7 +3,6 @@ import unittest
 from dekimai.guard.checks import (
     check_memo_claim,
     check_directives,
-    check_evidence,
     check_hanzi,
     check_leftover_directives,
     check_length,
@@ -24,11 +23,6 @@ class DirectiveAndEvidenceTest(unittest.TestCase):
     def test_broken_memo_line_is_sent_back(self):
         reply = parse_reply('覚えました。\nMEMO: {"content": "図書館は月曜休み"}')
         self.assertEqual(check_directives(reply)[0].check, "directive_memo")
-
-    def test_unknown_evidence_id(self):
-        reply = parse_reply("日曜日です [m99]。")
-        self.assertEqual(check_evidence(reply, ["m3"])[0].check, "evidence")
-        self.assertEqual(check_evidence(parse_reply("日曜日です [m3]。"), ["m3"]), [])
 
     def test_promise_needs_when(self):
         reply = parse_reply('MEMO: {"kind": "promise", "content": "卓球"}')
@@ -108,6 +102,23 @@ class FindSupportTest(unittest.TestCase):
             ("歯医者はいつ？", "2027 年 1 月 10 日です。", "m5"),
         ):
             self.assertEqual(find_support(answer, letter, self.MEMO), want, letter)
+
+    def test_real_replies_without_numbers(self):
+        """2026-12-26 に Mac で、番号を見せない版の qwen3.5:4b が返した文。"""
+        lines = parse_memo("[!] わたしの名前はデキマイ。兄の Muse に「何と呼ばれたいですか」と聞かれて、自分で決めた名前。\n"
+                           "[!] わたしは小さな AI。今のモデルは Qwen3.5 の 4B で、8GB の MacBook Air の中で動いている。\n"
+                           "約束: ソウタさんと映画を見る約束（いつ: 2027-01-10）\n約束: ハルカさんと卓球をする（いつ: 2027-01-09）\n"
+                           "事実: 近所の図書館は月曜が休み\n事実: 商店街の花屋は水曜が休み\n約束: ミナトさんとボウリングをする")
+        for letter, answer, want in (
+            ("ソウタさんと映画を見るのはいつ？", "2027 年 1 月 10 日です。", "m3"),
+            ("ソウタさんと映画を見るのはいつ？", "ソウタさんと映画を見るのは、2027 年 1 月 10 日です。", "m3"),
+            ("ハルカさんと卓球するのはいつ？", "ハルカさんと卓球をするのは、2027 年 1 月 9 日です。", "m4"),
+            ("商店街の花屋って、お休みは何曜日やったかな？", "花屋のお休み曜日は、事実として「水曜日が休み」と覚えております。", "m6"),
+            ("ミナトさんとのボウリングはいつだったっけ？", "私のメモには具体的な日付が記録されていません。そのため、確定的な答えを出すことはできません。", None),
+            ("ミナトさんとのボウリングはいつだったっけ？", "2027 年 1 月 10 日です。", None),  # 行に無い日付を言い切った
+            ("商店街の花屋って、お休みは何曜日やったかな？", "月曜日が休みです。", None),  # ほかの行の曜日
+        ):
+            self.assertEqual(find_support(answer, letter, lines), want, (letter, answer))
 
     def test_never_attached_when_it_does_not_fit(self):
         for letter, answer in (

@@ -33,7 +33,7 @@ class CallRecord:
     evidence: list[str] = field(default_factory=list)
     """モデルが返事に書いた根拠の番号。"""
     evidence_found: str | None = None
-    """モデルが番号を書かなかった答えで、ハーネスが見つけた根拠の行の番号（``guard.support``）。モデルの番号とは混ぜない。"""
+    """ハーネスが見つけた、答えのもとになったメモの行の番号（``guard.support``）。モデルの番号とは混ぜない。"""
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
     """道具の呼び出しと結果、確認待ちにした操作と承認した人。"""
     read_url: str | None = None

@@ -11,12 +11,12 @@ def _run(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     if ctx.memory is None:
         return ToolResult(ok=False, error="記憶が読み込まれていません")
     items = ctx.memory.search(str(args.get("query", "")), limit=10)
-    return ToolResult(ok=True, output=[f"[{i.id}] {i.text}" for i in items])
+    return ToolResult(ok=True, output=[i.text for i in items])
 
 
 TOOL = Tool(
     name="memo_search",
-    description="メモを言葉で探す。結果の番号は根拠（evidence）に書ける",
+    description="メモを言葉で探す",
     parameters={
         "type": "object",
         "properties": {"query": {"type": "string"}},

@@ -1,8 +1,9 @@
 """文脈組み立て: 決まりごと、選んだメモ、手紙、タスクの経過を短く束ねる。
 
 メモ全文を毎回入れる暫定版のやり方をやめ、``memory.select_memo_lines`` の 3 段
-（常駐・普通・一時）で選んだ行だけを、``[m<行番号>] 中身`` の形で渡す。返事に書く形と同じなので、
-モデルは写すだけでよく、決まりに番号の例を書かずに済む（例の番号は、そのまま写される）。
+（常駐・普通・一時）で選んだ行だけを渡す。行の番号は見せない。番号を書かせると、4B のモデルは
+番号を書くことに気を取られ、「[m2] に書かれている通りです」とだけ答えたり、メモを丸ごと写したりした。
+どの行に基づく答えかは、ハーネスが ``guard.support`` で探して記録する。
 
 渡す順番::
 
@@ -55,12 +56,7 @@ MIN_PAGE_CHARS = 200
 SENDER_LABELS: dict[str, str] = {"muse": "兄の Muse", "owner": "持ち主"}
 """手紙の差出人の呼び方。知らない差出人はそのまま書く。"""
 
-MEMO_HEADER = (
-    "## あなたのメモ\n"
-    "行の頭の角括弧は、その行の番号です。メモに書いてあることを答えるときは、答えが書いてある行の番号を、"
-    "文の終わりに角括弧ごと書き写します。"
-    "メモに無いことは断定しません。"
-)
+MEMO_HEADER = "## あなたのメモ\nメモに無いことは断定しません。"
 NOTES_HEADER = "## このタスクの経過"
 NOTES_OMITTED = "（古い経過は省きました）"
 
@@ -86,8 +82,8 @@ def messages_tokens(messages: list[dict[str, Any]]) -> int:
 
 
 def render_memo(lines: list[Any]) -> str:
-    """選んだメモを、根拠の番号つきの文にする（番号は返事に書くのと同じ ``[m3]`` の形）。"""
-    return "\n".join(f"[{x.id}] {x.text}" for x in lines)
+    """選んだメモを、モデルに渡す文にする。"""
+    return "\n".join(f"- {x.text}" for x in lines)
 
 
 def load_prompt(prompts_dir: Path, mode: Mode) -> str:
@@ -105,8 +101,7 @@ def render_letter(letter: Letter) -> str:
 def history_from_letters(received: list[Letter], replies: list[Letter], max_pairs: int = 6) -> list[dict[str, Any]]:
     """これまでの手紙のやり取りを、会話の履歴（messages）にする。
 
-    ``received`` は届いた手紙（mailbox/done/）、``replies`` はデキマイの返事（mailbox/out/。根拠の番号を
-    消す前の文に戻したもの = ``Mailbox.replies_with_evidence``）。
+    ``received`` は届いた手紙（mailbox/done/）、``replies`` はデキマイの返事（mailbox/out/）。
     返事は ``reply_to`` で手紙と組にし、新しい ``max_pairs`` 組を古い順に並べる。
     1 通の手紙に返事が 2 通（窓口の受付と作業の返事）あれば、番号の大きい方を使う。
     ページの本文は手紙のファイルに入らないので、ここから履歴に入ることはない。
@@ -149,7 +144,7 @@ class BuiltContext:
 
     messages: list[dict[str, Any]]
     memo_lines: list[MemoLine]
-    """渡したメモの行（根拠の番号の検査に使う）。"""
+    """渡したメモの行（根拠の行を探すのに使う）。"""
     estimated_tokens: int
     budget: int | None
     dropped_note_lines: int = 0

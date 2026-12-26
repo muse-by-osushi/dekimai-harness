@@ -224,8 +224,9 @@ def _cmd_memo(args: argparse.Namespace) -> int:
 def _cmd_talk(args: argparse.Namespace) -> int:
     from dekimai.caller import CallerError, ChatCaller
     from dekimai.context import ContextBuilder, ContextOverflowError
-    from dekimai.guard.checks import check_evidence, check_hanzi
+    from dekimai.guard.checks import check_hanzi
     from dekimai.guard.repair import RepairingLoader
+    from dekimai.guard.support import find_support
     from dekimai.memory import MemoryStore
     from dekimai.schema import parse_reply
 
@@ -261,13 +262,9 @@ def _cmd_talk(args: argparse.Namespace) -> int:
         info.append(f"打ち切り: {result.stopped_by.value}")
     print("（" + "、".join(info) + "）", file=sys.stderr)
 
-    # 根拠の番号は、渡した行に実在するかで確かめる（渡していない行の番号も外れとみなす）
-    if reply.evidence:
-        problems = check_evidence(reply, built.memo_ids)
-        verdict = problems[0].message if problems else "すべて渡したメモにあります"
-        print(f"根拠の番号: {', '.join(reply.evidence)} → {verdict}", file=sys.stderr)
-    else:
-        print("根拠の番号: なし", file=sys.stderr)
+    found = find_support(reply.text, args.letter, built.memo_lines)
+    line = next((x.text for x in built.memo_lines if x.id == found), None)
+    print(f"もとにしたメモ: {found} {line}" if line else "もとにしたメモ: 1 行に決まりません", file=sys.stderr)
     for p in check_hanzi(reply.text):
         print(f"表記: {p.message}", file=sys.stderr)
     if loader.applied:
