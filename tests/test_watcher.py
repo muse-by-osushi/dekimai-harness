@@ -21,6 +21,7 @@ from dekimai.lock import LOCK_NAME, watcher_lock
 from dekimai.mailbox import Letter, format_letter, parse_letter, write_atomic
 from dekimai.reader import BlockedURLError, Page, fetch_page
 from dekimai.tasks import TaskState
+from dekimai.tools.confirm import STARTED, ConfirmResult
 from dekimai.watcher import RECEIPT_TEXT, WAITING_MODEL, Watcher, asks_memo, promises_on, requests_memo
 
 REPO = Path(__file__).resolve().parent.parent
@@ -707,6 +708,191 @@ class ToolFlowTest(WatcherTestBase):
         w.run_once()
         replies = [x for x in self.sent() if x.reply_to == letter.id]
         self.assertEqual([x.kind for x in replies], ["質問"])
+
+
+class TwoConfirmsTest(WatcherTestBase):
+    """1 つの返事で 2 つの削除を頼んだとき、番号ごとに確かめて、答えたとおりにする。"""
+
+    TWO = ('TOOL: {"name": "delete_file", "arguments": {"path": "a.md"}}\n'
+           'TOOL: {"name": "delete_file", "arguments": {"path": "b.md"}}')
+
+    def setUp(self):
+        super().setUp()
+        self.a, self.b = (self.settings.workspace_dir / n for n in ("a.md", "b.md"))
+        self.a.write_text("あ", encoding="utf-8")
+        self.b.write_text("い", encoding="utf-8")
+
+    def ask(self, *replies, body="作業フォルダの a.md と b.md を消して。"):
+        w = self.watcher(FakeCaller(*(replies or (self.TWO,))))
+        self.letter = self.post(body, kind="依頼")
+        w.run_once()
+        self.task_id = w.traces[-1].task_id
+        return w
+
+    def answer(self, request_id, word):
+        (self.settings.confirm_dir / f"{request_id}.{word}").write_text("owner", encoding="utf-8")
+
+    def state(self, w):
+        return w.tasks.get(self.task_id).state
+
+    def reports(self):
+        return [x.body for x in self.replies_to(self.letter.id, "報告")]
+
+    def test_both_approved_deletes_both(self):
+        w = self.ask()
+        self.assertEqual(w.confirm.pending(), ["0001", "0002"])
+        self.assertIn("0001, 0002", self.replies_to(self.letter.id)[0].body)
+        self.assertTrue(self.a.exists() and self.b.exists())
+        self.answer("0001", "approved")
+        self.answer("0002", "approved")
+        self.assertEqual(w.run_once(), 2)
+        self.assertFalse(self.a.exists() or self.b.exists())
+        self.assertEqual(self.state(w), TaskState.DONE)
+        self.assertEqual(len(self.reports()), 1)
+        self.assertIn("a.md", self.reports()[0])
+        self.assertIn("b.md", self.reports()[0])
+        self.assertEqual(w.run_once(), 0)  # もう一度見回っても何もしない
+
+    def test_one_approved_one_rejected(self):
+        w = self.ask()
+        self.answer("0001", "rejected")
+        self.answer("0002", "approved")
+        w.run_once()
+        self.assertTrue(self.a.exists())
+        self.assertFalse(self.b.exists())
+        self.assertEqual(self.state(w), TaskState.DONE)
+        self.assertIn("0001（delete_file a.md）は取りやめ", self.reports()[0])
+        self.assertIn("0002（delete_file b.md）が承認された", self.reports()[0])
+
+    def test_answers_come_one_at_a_time_in_either_order(self):
+        for first, second in (("0001", "0002"), ("0002", "0001")):
+            with self.subTest(first=first):
+                self.tearDown()
+                self.setUp()
+                files = {"0001": self.a, "0002": self.b}
+                w = self.ask()
+                self.answer(first, "approved")
+                self.assertEqual(w.run_once(), 1)
+                self.assertFalse(files[first].exists())
+                self.assertTrue(files[second].exists())
+                self.assertEqual(self.state(w), TaskState.WAITING_CONFIRM)
+                self.assertEqual(w.tasks.get(self.task_id).waiting_for, second)
+                self.assertIn(f"まだ答えを待っているもの: {second}", self.reports()[0])
+                files[first].write_text("消した後に作り直したもの", encoding="utf-8")
+                self.assertEqual(w.run_once(), 0)  # 片付けた分を、もう一度は実行も報告もしない
+                self.assertTrue(files[first].exists())
+                self.assertEqual(len(self.reports()), 1)
+                self.answer(second, "approved")
+                w.run_once()
+                self.assertFalse(files[second].exists())
+                self.assertTrue(files[first].exists())
+                self.assertEqual(self.state(w), TaskState.DONE)
+                self.assertEqual(len(self.reports()), 2)
+
+    def test_restart_between_answers(self):
+        w = self.ask()
+        self.answer("0001", "approved")
+        w.run_once()
+        w2 = self.watcher(FakeCaller())  # 状態はファイルにしか残らない
+        self.answer("0002", "approved")
+        w2.run_once()
+        self.assertFalse(self.a.exists() or self.b.exists())
+        self.assertEqual(self.state(w2), TaskState.DONE)
+
+    def test_stopped_in_the_middle_is_not_run_twice(self):
+        w = self.ask()
+        self.answer("0001", "approved")
+        self.answer("0002", "approved")
+        w.confirm.save_result(ConfirmResult("0001", STARTED))  # 0001 の実行中に見張りが落ちた
+        w2 = self.watcher(FakeCaller())
+        w2.run_once()
+        self.assertTrue(self.a.exists())
+        self.assertFalse(self.b.exists())
+        self.assertEqual(self.state(w2), TaskState.STOPPED)
+        self.assertIn("確かめてください", self.reports()[0])
+
+    def test_stopped_before_report_reports_once_after_restart(self):
+        w = self.ask()
+        self.answer("0001", "approved")
+        self.answer("0002", "rejected")
+        send = w._send
+        w._send = lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt())
+        with self.assertRaises(KeyboardInterrupt):
+            w.run_once()
+        self.assertFalse(self.a.exists())
+        w._send = send
+        self.a.write_text("作り直した", encoding="utf-8")
+        self.watcher(FakeCaller()).run_once()
+        self.assertTrue(self.a.exists())  # 2 回は消さない
+        self.assertEqual(len(self.reports()), 1)
+
+    def test_task_saved_by_the_previous_version(self):
+        """前の版は waiting_for に最初の番号だけを残していた。そのまま読めて、2 つとも片付く。"""
+        w = self.ask()
+        path = self.settings.tasks_dir / self.task_id / "task.json"
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(raw["waiting_for"], "0001")
+        self.assertEqual(set(raw), {"id", "title", "state", "source_letter", "created_at", "updated_at", "waiting_for",
+                                    "history"})  # 項目を足すと、前の版に戻したときに読めなくなる
+        self.answer("0001", "approved")
+        self.answer("0002", "approved")
+        w.run_once()
+        self.assertFalse(self.a.exists() or self.b.exists())
+
+    def test_old_leftover_with_a_reused_task_number_is_not_run(self):
+        """前の版で実行されずに残った承認を、同じ番号の別のタスクが拾って実行しない。"""
+        w = self.watcher(FakeCaller())
+        old = self.settings.workspace_dir / "old.md"
+        old.write_text("x", encoding="utf-8")
+        w.confirm.request("delete_file", {"path": "old.md"}, "0001", "")
+        self.answer("0001", "approved")
+        w = self.ask()
+        self.assertEqual(self.task_id, "0001")
+        self.answer("0002", "approved")
+        self.answer("0003", "approved")
+        w.run_once()
+        self.assertTrue(old.exists())
+        self.assertFalse(self.a.exists() or self.b.exists())
+
+    def test_failed_one_does_not_block_the_other(self):
+        w = self.ask()
+        self.a.unlink()  # 承認の前に、持ち主が自分で消した
+        self.answer("0001", "approved")
+        self.answer("0002", "approved")
+        w.run_once()
+        self.assertFalse(self.b.exists())
+        self.assertEqual(self.state(w), TaskState.STOPPED)
+        self.assertIn("ファイルがありません", self.reports()[0])
+
+    def test_muse_approval_does_not_count_for_the_second(self):
+        w = self.ask()
+        self.answer("0001", "approved")
+        (self.settings.confirm_dir / "0002.approved").write_text("muse", encoding="utf-8")
+        w.run_once()
+        self.assertTrue(self.b.exists())
+        self.assertEqual(self.state(w), TaskState.WAITING_CONFIRM)
+
+    def test_only_one_requested_asks_for_the_rest_once(self):
+        one = 'TOOL: {"name": "delete_file", "arguments": {"path": "a.md"}}'
+        other = 'TOOL: {"name": "delete_file", "arguments": {"path": "b.md"}}'
+        w = self.ask(one, other)
+        self.assertEqual(w.confirm.pending(), ["0001", "0002"])
+        nudge = w.caller.calls[1]["messages"][-1]["content"]
+        self.assertIn("a.md", nudge)
+        self.assertIn("b.md", nudge)
+        self.assertIn("0001, 0002", self.replies_to(self.letter.id)[0].body)
+
+    def test_rest_is_not_requested_when_the_letter_keeps_it(self):
+        one = 'TOOL: {"name": "delete_file", "arguments": {"path": "a.md"}}'
+        w = self.ask(one, "ありません", body="作業フォルダの a.md は消して。b.md は残しておいて。")
+        self.assertEqual(w.confirm.pending(), ["0001"])
+
+    def test_model_down_while_asking_for_the_rest_keeps_the_first(self):
+        one = 'TOOL: {"name": "delete_file", "arguments": {"path": "a.md"}}'
+        w = self.ask(one, CallerError("connect", "つながりません"))
+        self.assertEqual(w.confirm.pending(), ["0001"])
+        self.assertEqual(self.state(w), TaskState.WAITING_CONFIRM)
+        self.assertFalse(list(self.settings.mailbox_in.glob("*.md")))
 
 
 class ToolSyntaxAndSmallTalkTest(WatcherTestBase):

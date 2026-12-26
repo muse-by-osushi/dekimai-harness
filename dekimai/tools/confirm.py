@@ -8,6 +8,9 @@
     confirm/0003.request.json   ハーネスが書く（何をしたいか）
     confirm/0003.approved       持ち主が置く（中身は承認した人の名前）
     confirm/0003.rejected       持ち主が置く（やめる）
+    confirm/0003.result.json    ハーネスが書く（答えを受けて何をしたか。同じ操作を 2 回しないための印）
+
+1 つの返事で 2 つ以上の操作を頼んだときは、番号ごとに答えを待ち、答えの来たものから実行する。
 """
 
 from __future__ import annotations
@@ -37,6 +40,26 @@ class ConfirmRequest:
     reason: str
     """デキマイがなぜそうしたいか（モデルの言葉）。"""
     created_at: str
+
+
+STARTED = "started"
+"""実行に取りかかった。この印のまま残っていたら、実行の途中で見張りが止まっている。"""
+EXECUTED = "executed"
+FAILED = "failed"
+CANCELLED = "cancelled"
+
+
+@dataclass
+class ConfirmResult:
+    """答えを受けて何をしたか。"""
+
+    id: str
+    outcome: str
+    """STARTED / EXECUTED / FAILED / CANCELLED のどれか。"""
+    text: str = ""
+    """持ち主と兄に伝える文。"""
+    reported: bool = False
+    """報告の手紙を出したか。"""
 
 
 class ConfirmQueue:
@@ -80,6 +103,28 @@ class ConfirmQueue:
         """確認待ちの中身を読む。"""
         raw = json.loads((self.directory / f"{request_id}.request.json").read_text(encoding="utf-8"))
         return ConfirmRequest(**raw)
+
+    def for_task(self, task_id: str, first: str) -> list[str]:
+        """そのタスクが待っている確認の番号（番号順）。
+
+        ``first`` はタスクの ``waiting_for``。それより前の番号は、もう片付けた印（``result.json``）のあるものだけを入れる。
+        タスクの番号が使い回されても、前の仕事の古い確認待ちを拾って実行しないため。
+        """
+        if not self.directory.exists():
+            return []
+        ids = sorted((p.name.split(".")[0] for p in self.directory.glob("*.request.json")), key=int)
+        return [i for i in ids if (int(i) >= int(first) or self.result(i)) and self.get(i).task_id == task_id]
+
+    def result(self, request_id: str) -> ConfirmResult | None:
+        """答えを受けて何をしたか。まだ何もしていなければ None。"""
+        path = self.directory / f"{request_id}.result.json"
+        if not path.exists():
+            return None
+        return ConfirmResult(**json.loads(path.read_text(encoding="utf-8")))
+
+    def save_result(self, result: ConfirmResult) -> None:
+        write_atomic(self.directory / f"{result.id}.result.json",
+                     json.dumps(asdict(result), ensure_ascii=False, indent=2))
 
     def pending(self) -> list[str]:
         """まだ答えの無い確認待ちの番号。"""

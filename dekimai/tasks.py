@@ -47,7 +47,7 @@ class Task:
     created_at: str
     updated_at: str
     waiting_for: str | None = None
-    """兄待ちなら質問の手紙番号、確認待ちなら確認の番号、モデルを呼べずに止まったなら「モデル」。"""
+    """兄待ちなら質問の手紙番号、確認待ちなら確認の番号（2 つ以上なら、まだ答えの無い最初の番号）、モデルを呼べずに止まったなら「モデル」。"""
     history: list[str] = field(default_factory=list)
 
 
@@ -88,6 +88,15 @@ class TaskTable:
         task.waiting_for = waiting_for
         task.updated_at = _now()
         self._save(task)
+        return task
+
+    def wait_on(self, task_id: str, waiting_for: str) -> Task:
+        """状態は変えずに、待っている相手（まだ答えの無い確認の番号など）だけを書き換える。"""
+        task = self.get(task_id)
+        if task.waiting_for != waiting_for:
+            task.waiting_for = waiting_for
+            task.updated_at = _now()
+            self._save(task)
         return task
 
     def restore(self, task: Task) -> None:

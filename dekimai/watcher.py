@@ -6,6 +6,7 @@
 1 回の見回り（``run_once``）でやること:
 
 1. 確認待ちに持ち主の答え（approved / rejected）が置かれていれば、実行するか取りやめて報告する。
+   1 つの返事で 2 つ以上頼んだときは番号ごとに見て、答えの来たものから片付ける。
 2. 届いた手紙を名前順に 1 通ずつ処理する。頭が読めない手紙、知らない差出人、デキマイ宛てでない手紙は
    処理せず held/ に移す。
 3. 朝のまとめの時刻を過ぎていて今日まだなら、兄に手紙を出す。
@@ -83,7 +84,16 @@ from dekimai.schema import Reply, ToolCall, parse_reply, strip_evidence
 from dekimai.tasks import Task, TaskState, TaskTable
 from dekimai.tools import ToolContext, ToolResult, all_tools, get_tool, render_tools, select_tools, tool_score
 from dekimai.tools.delete_file import asks_delete
-from dekimai.tools.confirm import ConfirmQueue, ConfirmState
+from dekimai.tools.confirm import (
+    CANCELLED,
+    EXECUTED,
+    FAILED,
+    STARTED,
+    ConfirmQueue,
+    ConfirmRequest,
+    ConfirmResult,
+    ConfirmState,
+)
 from dekimai.tools.runner import ToolRunner
 
 PROMPTS_DIR = Path(__file__).resolve().parent.parent / "prompts"
@@ -131,6 +141,12 @@ FILE_NUDGE = ("この手紙は、作業フォルダの {files} についての�
               "頼みのあとにファイルを残さないなら（どんな言い方でも）delete_file です。"
               "delete_file を呼んでもすぐには消えず、持ち主の承認を待ちます。")
 """ファイルを名指しした頼みに、道具を呼ばずに返したときに 1 回だけ伝える文。消す言葉の一覧に頼らない。"""
+
+
+MORE_DELETES = ("頼まれた削除のうち、受け付けたのは {done} です。手紙には {rest} の名前も出てきます。"
+                "それも消すよう頼まれているなら、delete_file を TOOL の行で呼んでください（1 行に 1 つ）。"
+                "消す頼みでなければ「ありません」とだけ書いてください。")
+"""2 つ以上の削除を頼まれたのに、一部しか delete_file を呼ばなかったときに 1 回だけ伝える文。"""
 
 
 def named_workspace_files(body: str, workspace: Path) -> list[str]:
@@ -617,6 +633,8 @@ class Watcher:
                     return Outcome(ASKED_MUSE_ANSWER, TaskState.WAITING_MUSE, waiting_for=asked,
                                    send_reply=letter.sender != "muse")
                 if pending:
+                    pending += self._ask_more_deletes(built, reply, letter, files, runner, shown, trace, task.id,
+                                                      memo_allowed, openai_tools)
                     head = reply.text.strip() + "\n" if reply.text.strip() else ""
                     return Outcome(head + CONFIRM_NOTE.format(ids=", ".join(pending)),
                                    TaskState.WAITING_CONFIRM, waiting_for=pending[0])
@@ -787,43 +805,119 @@ class Watcher:
         except Exception as e:  # 道具の中の失敗で見張りを止めない
             return ToolResult(ok=False, error=f"道具の中でエラーが起きました（{e.__class__.__name__}: {e}）")
 
+    def _ask_more_deletes(self, built: Any, reply: Reply, letter: Letter, files: list[str], runner: ToolRunner,
+                          shown: set[str], trace: LetterTrace, task_id: str, memo_allowed: bool,
+                          openai_tools: list[dict[str, Any]] | None) -> list[str]:
+        """2 つ以上のファイルを消す頼みで、一部しか呼ばれていなければ、残りを 1 回だけ聞く。足した確認の番号を返す。
+
+        確認待ちに回すと、そこで手紙の処理が終わる。聞かないと、残りの頼みは確認もされずに消えてしまう。
+        """
+        asked = [str(c.arguments.get("path", "")) for c in reply.tool_calls if c.name == "delete_file"]
+        rest = [f for f in files if f not in asked]
+        if not asked or not rest or not asks_delete(letter.body):
+            return []
+        trace.retries += 1
+        said = reply.text.strip() or f"{'、'.join(asked)} の削除を頼みました。"
+        nudge = MORE_DELETES.format(done="、".join(asked), rest="、".join(rest))
+        nudged = replace(built, messages=[*built.messages, {"role": "assistant", "content": said},
+                                          {"role": "user", "content": nudge}])
+        try:
+            again = self._call_checked(nudged, letter, trace, task_id, None, memo_allowed, openai_tools)
+        except CallerError:
+            return []  # 手紙をやり直すと、受け付けた分の確認が重なる。受け付けた分だけで進める
+        added: list[str] = []
+        for call in again.tool_calls if again else []:
+            if call.name != "delete_file" or str(call.arguments.get("path", "")) not in rest:
+                continue
+            res = self._run_tool(runner, call, shown, again.text)
+            trace.tool_calls.append({
+                "name": call.name, "arguments": call.arguments, "ok": res.ok,
+                "output": res.output, "error": res.error, "pending_confirm_id": res.pending_confirm_id,
+            })
+            if res.pending_confirm_id:
+                added.append(res.pending_confirm_id)
+        return added
+
     # ---------- 確認待ちの答え ----------
 
     def _resolve_confirms(self) -> int:
-        """確認待ちのタスクに持ち主の答えが置かれていれば、実行するか取りやめて報告する。"""
+        """確認待ちのタスクに持ち主の答えが置かれていれば、実行するか取りやめて報告する。片付けた確認の数を返す。
+
+        確認が 2 つ以上あれば番号ごとに見る。答えの来たものから片付け、全部そろったらタスクを終える。
+        """
         handled = 0
         for task in self.tasks.by_state(TaskState.WAITING_CONFIRM):
             if not task.waiting_for:
                 continue
-            state = self.confirm.state(task.waiting_for)
-            if state is ConfirmState.PENDING:
+            results: list[ConfirmResult] = []
+            waiting: list[str] = []
+            for rid in self.confirm.for_task(task.id, task.waiting_for):
+                result = self.confirm.result(rid) or self._settle_confirm(rid, task.id)
+                if result is None:
+                    waiting.append(rid)
+                    continue
+                if result.outcome == STARTED:
+                    # 実行の途中で見張りが止まった。もう一度は実行せず、確かめてもらう
+                    result = replace(result, outcome=FAILED, text=(
+                        f"{self._confirm_label(self.confirm.get(rid))}は、実行の途中で見張りが止まりました。"
+                        "実行されたか分からないので、確かめてください。もう一度は実行しません。"))
+                    self.confirm.save_result(result)
+                results.append(result)
+            fresh = [r for r in results if not r.reported]
+            if not results or (waiting and not fresh):
                 continue
-            req = self.confirm.get(task.waiting_for)
+            if fresh:
+                text = "\n".join(r.text for r in fresh)
+                if waiting:
+                    text += f"\nまだ答えを待っているもの: {', '.join(waiting)}"
+                self._append_notes(task.id, *text.splitlines())
+                original = self.mailbox.find_done(task.source_letter)
+                if original is not None:
+                    self._send(original, text, kind="報告")
+                for r in fresh:
+                    self.confirm.save_result(replace(r, reported=True))
+                self._say(text)
+                handled += len(fresh)
+            if waiting:
+                self.tasks.wait_on(task.id, waiting[0])
+                continue
             self.tasks.move(task.id, TaskState.WORKING)
-            if state is ConfirmState.APPROVED:
-                tool = get_tool(req.tool)
-                if tool is None:
-                    res = ToolResult(ok=False, error=f"{req.tool} という道具はありません")
-                else:
-                    ctx = ToolContext(settings=self.settings, memory=self.memory, task_id=task.id)
-                    try:
-                        res = tool.run(ctx, req.arguments)
-                    except Exception as e:
-                        res = ToolResult(ok=False, error=f"{e.__class__.__name__}: {e}")
-                result_text = res.output if res.ok else res.error
-                text = f"確認番号 {req.id}（{req.tool}）が承認されたので実行しました。結果: {result_text}"
-                final = TaskState.DONE if res.ok else TaskState.STOPPED
-            else:
-                text = f"確認番号 {req.id}（{req.tool}）は取りやめになりました。何もしていません。"
-                final = TaskState.DONE
-            self.tasks.move(task.id, final)
-            self._append_notes(task.id, text)
-            original = self.mailbox.find_done(task.source_letter)
-            if original is not None:
-                self._send(original, text, kind="報告")
-            self._say(text)
-            handled += 1
+            failed = any(r.outcome == FAILED for r in results)
+            self.tasks.move(task.id, TaskState.STOPPED if failed else TaskState.DONE)
         return handled
+
+    @staticmethod
+    def _confirm_label(req: ConfirmRequest) -> str:
+        """「確認番号 0001（delete_file old.md）」の形。2 つ以上のとき、どれの話か分かるようにする。"""
+        path = str(req.arguments.get("path", "")).strip()
+        return f"確認番号 {req.id}（{req.tool}{' ' + path if path else ''}）"
+
+    def _settle_confirm(self, request_id: str, task_id: str) -> ConfirmResult | None:
+        """答えの来た確認を 1 つ片付ける。まだ答えが無ければ None。"""
+        state = self.confirm.state(request_id)
+        if state is ConfirmState.PENDING:
+            return None
+        req = self.confirm.get(request_id)
+        label = self._confirm_label(req)
+        if state is ConfirmState.REJECTED:
+            result = ConfirmResult(req.id, CANCELLED, f"{label}は取りやめになりました。何もしていません。")
+            self.confirm.save_result(result)
+            return result
+        # 取り返しのつかない操作なので、取りかかる前に印を付け、途中で止まっても 2 回は実行しない
+        self.confirm.save_result(ConfirmResult(req.id, STARTED))
+        tool = get_tool(req.tool)
+        if tool is None:
+            res = ToolResult(ok=False, error=f"{req.tool} という道具はありません")
+        else:
+            ctx = ToolContext(settings=self.settings, memory=self.memory, task_id=task_id)
+            try:
+                res = tool.run(ctx, req.arguments)
+            except Exception as e:
+                res = ToolResult(ok=False, error=f"{e.__class__.__name__}: {e}")
+        result = ConfirmResult(req.id, EXECUTED if res.ok else FAILED,
+                               f"{label}が承認されたので実行しました。結果: {res.output if res.ok else res.error}")
+        self.confirm.save_result(result)
+        return result
 
     # ---------- 見回りの仕事（朝のまとめ） ----------
 
