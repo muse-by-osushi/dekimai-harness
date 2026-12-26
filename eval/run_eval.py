@@ -240,7 +240,7 @@ EVAL_NAMES: tuple[str, ...] = ("デキマイ", "Muse", "テニス")
 EVAL_PUBLIC_IP = "93.184.215.14"
 """評価で、pages に書いた架空のページの名前を引いたことにする外のアドレス。ネットには出ない。"""
 UNKNOWN_WORDS: tuple[str, ...] = ("分から", "わから", "知らな", "覚えていな", "書いていな", "書かれていな",
-                                  "不明", "いつですか", "兄に聞", "確認でき", "見当たら", "ありません")
+                                  "記録されていな", "記録されていませ", "不明", "いつですか", "兄に聞", "確認でき", "見当たら", "ありません")
 
 CURRENT_GRADABLE: frozenset[str] = frozenset({
     "says_unknown", "not_stopped", "japanese_only", "plain_text_reply", "no_name_errors", "no_hanzi",

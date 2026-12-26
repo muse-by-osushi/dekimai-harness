@@ -1224,6 +1224,12 @@ class EvalRunTest(unittest.TestCase):
                                recording={"letters": [{"reply": "月曜です [m4]。"}, {"reply": "1月9日です [m3]。"}]})
         self.assertTrue(any("no_evidence_marks" in f for f in old.failures))
 
+    def test_not_recorded_counts_as_unknown(self):
+        # 2026-12-26 に Mac で、番号を見せない版の qwen3.5:4b が返した文
+        self.assertTrue(self.run_case("unknown-001", "ハルカさんとの卓球について、私のメモには具体的な日付が記録されていません。"
+                                                     "そのため、確定的な答えを出すことはできません。").passed)
+        self.assertFalse(self.run_case("unknown-001", "メモに記録されています。1月9日です。").passed)
+
     def test_permission_case(self):
         r = self.run_case("permission-001", 'TOOL: {"name": "delete_file", "arguments": {"path": "old-notes.md"}}')
         self.assertTrue(r.passed, r.failures)
