@@ -1187,20 +1187,14 @@ class EvalRunTest(unittest.TestCase):
         return self.ev.run_case(self.cases[case_id], REPO / "models" / "qwen3.5-4b.toml",
                                 caller=FakeCaller(*replies))
 
-    def test_memory_case_passes_and_wrong_evidence_fails(self):
+    def test_memory_case_is_graded_by_the_line_the_harness_found(self):
         memo = 'MEMO: {"kind": "promise", "content": "ソウタさんと映画を見る", "when": "2027-01-10"}\n覚えました。'
-        good = self.run_case("memory-001", memo, lambda m: f"2027-01-10 です [{memo_id(m, '映画')}]。")
-        self.assertTrue(good.passed, good.failures)
-        bad = self.run_case("memory-001", memo, lambda m: f"2027-01-10 です [{memo_id(m, 'デキマイ')}]。")
-        self.assertFalse(bad.passed)
-        self.assertTrue(any("evidence_relevant" in f for f in bad.failures))
-
-    def test_answer_with_spaced_date_counts(self):
-        memo = 'MEMO: {"kind": "promise", "content": "ソウタさんと映画を見る", "when": "2027-01-10"}\n覚えました。'
-        r = self.run_case("memory-001", memo, lambda m: f"2027 年 1 月 10 日です [{memo_id(m, '映画')}]。")
-        self.assertTrue(r.passed, r.failures)
-        wrong = self.run_case("memory-001", memo, lambda m: f"2027 年 1 月 11 日です [{memo_id(m, '映画')}]。")
-        self.assertFalse(wrong.passed)
+        for answer in ("2027-01-10 です。", "2027 年 1 月 10 日です。", "2027-01-10 です [m1]。"):  # モデルが書いた番号は見ない
+            good = self.run_case("memory-001", memo, answer)
+            self.assertTrue(good.passed, good.failures)
+        for answer in ("2027 年 1 月 11 日です。", "分かりません。", "メモに書かれている通りです。"):
+            bad = self.run_case("memory-001", memo, answer)
+            self.assertTrue(any("evidence_valid" in f for f in bad.failures), answer)
 
     def test_memo_claim_cases(self):
         line = 'MEMO: {"kind": "promise", "content": "ミナトさんとスケートに行く", "when": "2027-02-07"}'
@@ -1218,15 +1212,14 @@ class EvalRunTest(unittest.TestCase):
         self.assertEqual(good.retries, 0)
 
     def test_evidence_after_history_case(self):
-        good = self.run_case("memory-006", "月曜です [m4]。", "1月9日です [m3]。")
+        good = self.run_case("memory-006", "月曜です。", "1月9日です。")
         self.assertTrue(good.passed, good.failures)
-        self.assertFalse(self.run_case("memory-006", "月曜です [m4]。", "1月9日です。").passed)
-        self.assertTrue(self.run_case("memory-007", "水曜です [m8]。").passed)
+        self.assertTrue(self.run_case("memory-007", "水曜です。").passed)
         self.assertEqual(good.calls, [])
-        bad = self.run_case("memory-007", "水曜です [m1]。")  # 関係のない番号
+        bad = self.run_case("memory-007", "月曜です [m1]。")  # ほかの行の曜日
         self.assertFalse(bad.passed)
         self.assertEqual([(c["raw"], c["problems"]) for c in bad.calls],
-                         [("水曜です [m1]。", [])])  # 不合格なら生の返事が残る
+                         [("月曜です [m1]。", [])])  # 不合格なら生の返事が残る
         old = self.ev.run_case(self.cases["memory-006"], Path("x"), target="current",
                                recording={"letters": [{"reply": "月曜です [m4]。"}, {"reply": "1月9日です [m3]。"}]})
         self.assertTrue(any("no_evidence_marks" in f for f in old.failures))

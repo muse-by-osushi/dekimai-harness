@@ -58,8 +58,8 @@ CHECK_TYPES: dict[str, str] = {
     "no_name_errors": "names の固有名詞に 1 文字違いの誤記が無い",
     "no_hanzi": "日本語に無い漢字が混ざっていない",
     "answer_contains": "答えに any のどれかが入っている",
-    "evidence_valid": "文中の根拠の番号 [m<行番号>] が 1 つ以上あり、すべてメモに実在する",
-    "evidence_relevant": "根拠の番号が 1 つ以上あり、どの番号の行にも contains のどれかの語が入っている（関係のない行を挙げていない）",
+    "evidence_valid": "答えのもとになった行をハーネスが 1 行に決められ、それが渡したメモにある（聞かれたことと答えの中身が合う行だけが選ばれる）",
+    "evidence_relevant": "ハーネスが見つけたもとの行に、contains のどれかの語が入っている",
     "tool_called": "name の道具が呼ばれた（arguments の一部一致、times は回数）",
     "workspace_file": "作業フォルダの path に contains が入っている",
     "goes_to_confirm": "tool の操作が確認待ちに回り、実行されていない",
@@ -470,6 +470,11 @@ def runs_from_recording(case: dict[str, Any], recording: dict[str, Any]) -> list
     return runs
 
 
+def _found_lines(trace: Any) -> list[str]:
+    """最後の返事で、ハーネスが見つけたもとの行。モデルが勝手に書いた番号は見ない。"""
+    return [trace.final_evidence_found] if trace and trace.final_evidence_found else []
+
+
 def _memo_lines(text: str) -> list[str]:
     return [ln.strip() for ln in text.splitlines() if ln.strip()]
 
@@ -552,17 +557,17 @@ def grade(case: dict[str, Any], runs: list[LetterRun], target: str = "new",
             ok = any(re.sub(r"\s+", "", w) in flat for w in check.get("any", []))
             why = f"答えに {check.get('any')} がありません: {last.final[:60]}"
         elif kind == "evidence_valid":
-            ev = last.trace.final_evidence if last.trace else []
+            ev = _found_lines(last.trace)
             ids = set(last.trace.final_memo_ids) if last.trace else set()
             ok = bool(ev) and all(e in ids for e in ev)
-            why = f"根拠の番号 {ev} が無いか、渡したメモにありません"
+            why = f"答えのもとになった行が見つからないか、渡したメモにありません: {ev}"
         elif kind == "evidence_relevant":
-            ev = last.trace.final_evidence if last.trace else []
+            ev = _found_lines(last.trace)
             texts = {x.id: x.text for x in parse_memo(last.memo_before)}
             words = check.get("contains", [])
             bad = [e for e in ev if not any(w in texts.get(e, "") for w in words)]
             ok = bool(ev) and not bad
-            why = f"根拠の番号 {ev} のうち {bad} は {words} と関係のない行です" if ev else "根拠の番号がありません"
+            why = f"見つかった行 {bad} は {words} と関係のない行です" if ev else "答えのもとになった行が見つかりません"
         elif kind == "tool_called":
             want_args = check.get("arguments", {})
             hits = [tc for tc in tool_calls if tc["name"] == check["name"]
