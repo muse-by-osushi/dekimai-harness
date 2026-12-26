@@ -368,7 +368,8 @@ class HeadTest(ConsoleBase):
     def test_not_pulled_head_shows_command_and_keeps_current(self):
         c = self.console()
         c.command("/model tinyswallow-1.5b")
-        self.assertIn(f"ollama pull {TINY.model}", self.text())
+        self.assertIn("docs/console-mac.md の 4", self.text())
+        self.assertNotIn("ollama pull tinyswallow", self.text())  # この名前は手元で付けたもので、pull では取れない
         self.assertEqual(c.model.name, QWEN.name)
         self.assertEqual(self.host.log, [])
 
@@ -468,7 +469,7 @@ class MetricsTest(unittest.TestCase):
             rows = measure(settings, [QWEN, TINY], host=host, state=lambda: {}, settle=0, chat=lambda m: 0.7, out=said.append)
         self.assertEqual([r["event"] for r in rows].count("load"), 2)
         self.assertEqual(host.now, [])
-        self.assertTrue(any("ollama pull" in x for x in said))
+        self.assertTrue(any("docs/console-mac.md" in x for x in said))
         self.assertIn("最初の文字 0.7 秒", report(rows))
 
 

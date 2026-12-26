@@ -315,8 +315,8 @@ class Console:
             self.screen.line(f"  いまの頭が {target.name} です")
             return
         if not self.host.is_pulled(target.model):
-            self.screen.line(f"  {target.name} はまだ Mac に入っていません。入れるなら、別のターミナルで次を打ってください")
-            self.screen.line(f"    ollama pull {target.model}")
+            self.screen.line(f"  {target.name} はまだ Mac に入っていません。入れるなら、別のターミナルで次のようにします")
+            self.screen.line(f"    {target.how_to_install}")
             return
         before = self.model
         if not self.unload():
@@ -561,8 +561,8 @@ class Console:
             self.screen.line(f"  前の会話の続きです（これまで {talked} 発言。渡すのは新しい方だけです）")
         try:
             if not self.host.is_pulled(self.model.model):
-                self.screen.line(f"  {self.model.name} が Mac に入っていません。入れるなら次を打ってください\n"
-                                 f"    ollama pull {self.model.model}")
+                self.screen.line(f"  {self.model.name} が Mac に入っていません。入れるなら次のようにします\n"
+                                 f"    {self.model.how_to_install}")
                 self.unloaded = True
                 return 1
             self.load()
@@ -623,7 +623,7 @@ def measure(settings: Settings, models: list[ModelConfig], *, rounds: int = 2, h
     for model in models:
         h = host or OllamaHost(model.endpoint, load_timeout=model.load_timeout_seconds)
         if not h.is_pulled(model.model):
-            out(f"{model.name} は Mac に入っていないので飛ばします（ollama pull {model.model}）")
+            out(f"{model.name} は Mac に入っていないので飛ばします（{model.how_to_install}）")
             continue
         for n in range(rounds):
             out(f"{model.name} {n + 1}/{rounds} 回目…")

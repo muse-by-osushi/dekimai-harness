@@ -111,7 +111,7 @@ def main(argv: list[str] | None = None) -> int:
             model = load_model_config(path)
             host = OllamaHost(model.endpoint, load_timeout=model.load_timeout_seconds)
             if not host.is_pulled(model.model):
-                print(f"{name}: Mac に入っていないので飛ばします。入れるなら: ollama pull {model.model}")
+                print(f"{name}: Mac に入っていないので飛ばします。入れるなら: {model.how_to_install}")
                 continue
             host.clear_others("")
             seconds = host.load(model.model, KEEP_ALIVE)

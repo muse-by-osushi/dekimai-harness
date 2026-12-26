@@ -62,7 +62,32 @@ python3 -m dekimai console --report
 ```sh
 ollama pull qwen3.5:0.8b
 ollama pull hf.co/SakanaAI/TinySwallow-1.5B-Instruct-GGUF:Q5_K_M
-python3 eval/compare_heads.py
+```
+
+TinySwallow は、Ollama 0.40.26 では本体（1.1GB）が届いたあと `Error: http: no Location header in response` で止まります
+（Ollama の不具合。[issue 20912](https://github.com/ollama/ollama/issues/20912)）。Ollama を終了せずに、届いた本体へ名前を付けて登録します。
+
+```sh
+cd ~ && cat > tinyswallow.Modelfile <<EOF
+FROM $(ls ~/.ollama/models/blobs/sha256-85aab0b1776d* | grep -v partial | head -1)
+TEMPLATE """{{- range .Messages }}<|im_start|>{{ .Role }}
+{{ .Content }}<|im_end|>
+{{ end }}<|im_start|>assistant
+"""
+PARAMETER stop "<|im_start|>"
+PARAMETER stop "<|im_end|>"
+EOF
+ollama create tinyswallow-1.5b-instruct:q5_k_m -f tinyswallow.Modelfile && ollama list
+```
+
+- `tinyswallow-1.5b-instruct:q5_k_m` は自分の Mac の中だけの名前で、`models/tinyswallow-1.5b.toml` がこの名前を使います。pull が最後まで通った場合も、同じ手順で登録します。
+- TEMPLATE は、公式の tokenizer のチャットの書式（道具なし）と同じ形です。公式は、最初に system の文が無いと「TinySwallow です」という文を自動で足しますが、
+  ハーネスは毎回デキマイの決まりを system として渡すので、ここでは入れていません。
+
+入ったら比べます。
+
+```sh
+cd ~/dekimai-harness && python3 eval/compare_heads.py
 ```
 
 同じ版のコードで、今の頭と候補を順番に回します。くわしくは [eval/README.md](../eval/README.md) の「頭の比べ」にあります。

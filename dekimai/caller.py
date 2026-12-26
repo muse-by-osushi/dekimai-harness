@@ -282,7 +282,7 @@ class ChatCaller:
             return CallerError(
                 "http",
                 f"モデル {self.config.model} が見つかりません（{detail}）。"
-                f"`ollama pull {self.config.model}` で取得したか、モデル設定の model の名前を確かめてください。",
+                f"入れてあるか（{self.config.how_to_install}）、モデル設定の model の名前を確かめてください。",
                 status=status,
             )
         retryable = status in (408, 429) or status >= 500

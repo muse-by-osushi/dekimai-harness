@@ -277,6 +277,7 @@ Glimmer は 8GB の Mac には載らないので、入れ替えは大きいメ�
 | `retries`, `retry_backoff_seconds` | つながらない・時間切れ・サーバーの一時的なエラーのときのやり直し |
 | `tool_calls` | `native_tools` のときだけ OpenAI 形式の tools を送る |
 | `server` | モデルを動かすサーバーの種類。`ollama` ならコンソールが載せ下ろしする |
+| `install` | モデルの入れ方。`ollama pull` だけで入るなら書かない |
 | `console_tools` | コンソールで道具を渡してよいか。権限の評価が 100% の頭だけ `true` |
 | `api_key_env` | API キーを入れた環境変数の名前（Ollama なら要らない） |
 
