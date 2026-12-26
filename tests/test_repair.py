@@ -120,6 +120,18 @@ class BareExpressionTest(unittest.TestCase):
         self.assertEqual(bare_expression("2400 - (2400 * 0.15) = 2000"), "2400 - (2400 * 0.15)")
         self.assertEqual(bare_expression("2400 × 15% = 360"), "2400 × 15/100")
 
+    def test_exponent_is_not_cut_in_the_middle(self):
+        # 2026-12-26 の評価の実際の返事。前は「8 / 1000」だけを計算して 0.008 になっていた
+        from dekimai.guard.repair import bare_expression
+        from dekimai.tools.calc import evaluate
+
+        self.assertEqual(evaluate(bare_expression("1.2e8 / 1000 = 120000")), 120000)
+        self.assertEqual(evaluate(bare_expression("計算 3E+2 * 2")), 600)
+        self.assertEqual(bare_expression("calc 14 ÷ 35"), "14 ÷ 35")
+        self.assertEqual(bare_expression("14 / 35km"), "14 / 35")
+        for text in ("1.2 × 10^8 / 1000", "10 ^ 8 / 1000", "a1 + 2", "x2 * 3"):
+            self.assertIsNone(bare_expression(text), text)
+
     def test_no_expression(self):
         from dekimai.guard.repair import bare_expression
 

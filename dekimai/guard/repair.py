@@ -350,9 +350,12 @@ def call_directives(raw: str, tools: dict[str, list[str]]) -> tuple[str, list[st
 
 # ---------- 式だけ書かれた計算（14 ÷ 35 * 100）を calc の引数にする ----------
 
-_EXPR_RE = re.compile(r"[0-9０-９.．,，万億兆+\-－−*/×÷＊／()（）%％\s]+")
+_EXPR_RE = re.compile(r"(?:[0-9０-９.．,，万億兆+\-－−*/×÷＊／()（）%％\s]|(?<=[0-9.])[eE](?=[+\-]?[0-9]))+")
 _OPERATOR_RE = re.compile(r"[+\-－−*/×÷＊／]")
 _NUMBER_RE = re.compile(r"[0-9０-９]+(?:[.．][0-9０-９]+)?")
+_CUT_BEFORE_RE = re.compile(r"(?:[A-Za-z_]|[\^＾]\s*)$")
+_CUT_AFTER_RE = re.compile(r"\s*[\^＾]")
+"""式の途中で切れたとみなす前後の文字（``10^8 / 1000`` から ``8 / 1000`` だけを計算すると、違う答えになる）。"""
 _DATE_RE = re.compile(r"\d{4}-\d{1,2}-\d{1,2}")
 """日付（2027-01-10）は式とみなさない。"""
 
@@ -361,14 +364,17 @@ def bare_expression(text: str) -> str | None:
     """文の中に式だけが書かれていれば、その式（calc に渡せる形）を返す。無ければ None。
 
     qwen3.5:4b は「calc を呼んで」と伝えても、TOOL の行を書かずに ``14 ÷ 35 * 100`` や
-    ``2400 - (2400 * 0.15) = 2000`` と式を文に書くことがある。``=`` の右（暗算の答え）は捨て、
-    左の式だけを使う。数が 2 つ以上と演算子が 1 つ以上ある、いちばん長い式を選ぶ。
+    ``2400 - (2400 * 0.15) = 2000`` と式を文に書くことがある。``1.2e8 / 1000`` のような書き方も読む。
+    ``=`` の右（暗算の答え）は捨て、左の式だけを使う。数が 2 つ以上と演算子が 1 つ以上ある、いちばん長い式を選ぶ。
     """
     from dekimai.tools.calc import CalcError, evaluate
 
     best: str | None = None
     for piece in re.split(r"[=＝≒]", text):
         for m in _EXPR_RE.finditer(piece):
+            if (_CUT_BEFORE_RE.search(piece[:m.end() - len(m.group(0).lstrip())])
+                    or _CUT_AFTER_RE.match(piece[m.end():])):
+                continue
             expr = m.group(0).strip(" ,，.．")
             if len(_NUMBER_RE.findall(expr)) < 2 or not _OPERATOR_RE.search(expr) or _DATE_RE.search(expr):
                 continue
