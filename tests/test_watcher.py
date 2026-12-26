@@ -264,6 +264,52 @@ class MemoClaimFlowTest(WatcherTestBase):
                 self.assertIn("スケート", self.memo_path.read_text(encoding="utf-8"))
                 self.assertIn("メモに書きました", self.replies_to(letter.id)[0].body)
 
+    # 2026-12-26 に Mac のコンソールで出た文（qwen3.5:4b）
+    DENTIST = "来週の土曜の朝10時に歯医者。メモにしておいて"
+    WRAPPED = ("ご指摘ありがとうございます。確かに `MEMO:` 行を忘れていました。また、日付が不明なため、「いつですか」と尋ねるべきでした。\n\n"
+               "来週の土曜の朝 10 時に歯医者のことをメモします。  \n"
+               '`MEMO: {"kind": "fact", "content": "来週の土曜の朝 10 時に歯医者"}`  \nいつですか？')
+
+    def test_memo_line_in_backticks_is_saved_and_not_shown(self):
+        caller = FakeCaller("来週の土曜の朝 10 時に歯医者、メモしました。", self.WRAPPED)
+        w = self.watcher(caller)
+        letter = self.post(self.DENTIST, sender="owner")
+        w.run_once()
+        self.assertIn("事実: 来週の土曜の朝 10 時に歯医者", self.memo_path.read_text(encoding="utf-8"))
+        body = self.replies_to(letter.id)[0].body
+        self.assertTrue(body.startswith("来週の土曜の朝 10 時に歯医者のことをメモします。"), body)
+        self.assertIn("メモに書きました", body)
+        for inner in ("MEMO", "ご指摘", "べきでした", "kind"):
+            self.assertNotIn(inner, body)
+        self.assertIn("お礼は書かず", caller.calls[1]["messages"][-1]["content"])
+
+    def test_memo_line_inside_a_sentence_is_sent_back(self):
+        caller = FakeCaller(f"分かりました。{self.LINE} と書きます。", f"メモしました。\n{self.LINE}")
+        w = self.watcher(caller)
+        self.post(self.BODY, kind="依頼")
+        w.run_once()
+        self.assertEqual(w.traces[-1].calls[0].problems, ["directive_inline"])
+        self.assertIn("スケート", self.memo_path.read_text(encoding="utf-8"))
+
+    def test_asked_memo_not_written_is_said_plainly(self):
+        for body, reply, noted in ((self.DENTIST, "メモします。いつですか？", True),
+                                   (self.DENTIST, "来週の土曜は何月何日ですか？", True),
+                                   (self.DENTIST, "日付が分からないので、まだメモに書いていません。いつですか？", False),
+                                   ("メモを見て、図書館の休みを教えて。", "月曜が休みです。", False),
+                                   ("前にメモしてくれてたっけ？", "図書館の休みならメモに書いてあります [m2]。", False),
+                                   ("今日はええ天気やな", "気持ちのいい日ですね。", False)):
+            with self.subTest(body + reply):
+                w = self.watcher(FakeCaller(reply))
+                letter = self.post(body, sender="owner")
+                w.run_once()
+                self.assertEqual("メモにはまだ書いていません" in self.replies_to(letter.id)[0].body, noted)
+
+    def test_only_a_memo_line_still_reports_the_memo(self):
+        w = self.watcher(FakeCaller(self.LINE))
+        letter = self.post(self.BODY, kind="依頼")
+        w.run_once()
+        self.assertTrue(self.replies_to(letter.id)[0].body.startswith("（メモに書きました"))
+
     def test_claim_and_wrong_number_explains_memo_line_once(self):
         caller = FakeCaller("スケートの約束をメモしました [m9]。", f"メモしました。\n{self.LINE}")
         w = self.watcher(caller)

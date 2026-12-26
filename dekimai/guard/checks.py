@@ -14,7 +14,7 @@ from dataclasses import dataclass
 import re
 
 from dekimai.guard.memo_claim import claims_memo
-from dekimai.schema import DATE_RE, EXAMPLE_CONTENTS, Reply
+from dekimai.schema import DATE_RE, EXAMPLE_CONTENTS, Reply, find_evidence
 
 
 @dataclass
@@ -32,6 +32,18 @@ class Problem:
 def check_directives(reply: Reply) -> list[Problem]:
     """頭の行（MEMO / TOOL / READ）で読めなかったものを差し戻す。"""
     return [Problem(f"directive_{e.directive.lower()}", e.message) for e in reply.errors]
+
+
+_LEFTOVER_DIRECTIVE_RE = re.compile(r"(MEMO|TOOL|READ)[`* \t]*[:：][`* \t]*(?:\{|https?://)")
+
+
+def check_leftover_directives(reply: Reply) -> list[Problem]:
+    """頭の行の書き方が文章に残っていれば差し戻す。そのまま送ると、何も起きないうえに書き方が相手に見える。"""
+    m = _LEFTOVER_DIRECTIVE_RE.search(reply.text)
+    if m is None:
+        return []
+    return [Problem("directive_inline", f"{m.group(1)}: が文章の中にあるので、読み取れません。文章とは別の行に、"
+                                        f"{m.group(1)}: から始めて、記号で囲まずに 1 行で書いてください")]
 
 
 def check_length(reply: Reply, max_chars: int = 400) -> list[Problem]:
@@ -55,10 +67,10 @@ def check_evidence(reply: Reply, memory_ids: Iterable[str]) -> list[Problem]:
     return []
 
 
-def check_promises_have_when(reply: Reply) -> list[Problem]:
+def check_promises_have_when(reply: Reply, ask: str = "兄") -> list[Problem]:
     """約束の提案に「いつ」が無いか、日付の形でなければ差し戻す（例の YYYY-MM-DD の写しもここで止まる）。"""
     problems = [
-        Problem("memo_when", f"約束「{p.content}」の日時がありません。分からなければ兄に「いつですか」と聞いてください")
+        Problem("memo_when", f"約束「{p.content}」の日時がありません。分からなければ{ask}に「いつですか」と聞いてください")
         for p in reply.memo_proposals
         if p.kind == "promise" and not p.when
     ]
@@ -88,8 +100,8 @@ def check_memo_claim(reply: Reply, asked: bool, can_save: bool, backed: bool = F
         return []
     if not asked and reply.evidence:
         return []
-    if any(e.directive == "MEMO" for e in reply.errors):  # 行はあるが読めない。check_directives が書き方を伝える
-        return []
+    if any(e.directive == "MEMO" for e in reply.errors) or check_leftover_directives(reply):
+        return []  # 行はあるが読めない。check_directives か check_leftover_directives が書き方を伝える
     if small_talk:
         return [Problem("memo_claim", "メモには何も書かれていません。「メモしました」とは書かずに、"
                                       "相づちや感想を 1〜2 文で自然に返してください")]
@@ -196,11 +208,53 @@ def check_small_talk(reply: Reply) -> list[Problem]:
     return []
 
 
-def retry_message(problems: list[Problem]) -> str:
+_TO_MUSE_RE = re.compile(
+    r"兄(?:の ?Muse ?)?に(?:は|も)?[^。！!？?\n「」]{0,8}?(?:確認(?:さ?せて|します|しておき|を)|聞きます|聞いておき|尋ねます|回します|伝えます|伝えておき"
+    r"|相談します|(?:確認して|聞いて|尋ねて|相談して)み(?:ます|る))")
+"""これから兄に聞く、伝える、と言っている。「兄に聞いてみてください」のような勧めは当てはまらない。"""
+
+
+def check_muse_out_of_reach(reply: Reply) -> list[Problem]:
+    """兄に手紙が届かない場所で「兄に確認します」と言う返事を差し戻す（言うだけで、何も起きないため）。"""
+    if not _TO_MUSE_RE.search(reply.text):
+        return []
+    return [Problem("muse_out_of_reach", "ここから兄には聞けません。兄に確認するとは書かず、分からないことは、"
+                                         "いま話している持ち主に直接聞いてください")]
+
+
+_TALK_SENTENCE_RE = re.compile(r"(?:「[^」\n]*」|[^。！!？?\n])*[。！!？?]*[ \t]*\n*")
+_RETRY_TALK_RE = re.compile(r"ご指摘(?:を|の|いただ|、|あり)|差し戻し|(?:MEMO|TOOL|READ)[^。\n]{0,8}行")
+_RETRY_TALK_NEXT_RE = re.compile(r"べきでした|書き直し(?:ます|ました)|修正し(?:ます|ました)|訂正し(?:ます|ました)")
+"""上の文に続くときだけ、差し戻しの話の続きとみなす言い方。"""
+
+
+def strip_retry_talk(text: str, letter: str) -> str:
+    """差し戻しのあとの返事から、差し戻しそのものへの受け答えを外す。
+
+    「ご指摘ありがとうございます。MEMO: の行を忘れていました」は、ハーネスとモデルの間の話で、手紙の相手には
+    何のことか分からない。手紙の側がその言葉を使っているときと、外すと何も残らないときは変えない。
+    """
+    kept: list[str] = []
+    dropped = False
+    for s in _TALK_SENTENCE_RE.findall(text):
+        m = _RETRY_TALK_RE.search(s) or (_RETRY_TALK_NEXT_RE.search(s) if dropped else None)
+        if m and m.group(0)[:3] not in letter and not find_evidence(s):
+            dropped = True
+            continue
+        kept.append(s)
+    out = "".join(kept).strip()
+    return out if dropped and out else text
+
+
+def retry_message(problems: list[Problem], closing: str = "") -> str:
     """差し戻しでモデルに渡す短い文。"""
     lines = ["返事に直してほしいところがあります。書き直してください。"]
     lines += [f"- {p.message}" for p in problems]
-    return "\n".join(lines)
+    return "\n".join(lines + ([closing] if closing else []))
+
+
+RETRY_CLOSING = "直したことの説明やお礼は書かず、手紙への返事だけを書いてください。"
+"""手紙の差し戻しの最後に足す文。"""
 
 
 GIVE_UP_ANSWER = "うまく答えられなかったので兄に回します。"

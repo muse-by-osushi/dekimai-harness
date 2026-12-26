@@ -95,6 +95,23 @@ class CallDirectivesTest(unittest.TestCase):
             self.assertEqual(self.convert(raw), (raw, []), raw)
 
 
+class WrappedDirectiveTest(unittest.TestCase):
+    def test_whole_line_is_unwrapped(self):
+        from dekimai.guard.repair import fenced_directives
+
+        body = '{"kind": "fact", "content": "歯医者"}'
+        for line in (f"`MEMO: {body}`", f"- `MEMO: {body}`  ", f"**MEMO:** {body}", f"`MEMO:` `{body}`", f"- MEMO: {body}"):
+            self.assertEqual(fenced_directives(f"メモします。\n{line}\nいつですか？"),
+                             (f"メモします。\nMEMO: {body}\nいつですか？", ["fenced_directives"]), line)
+        self.assertEqual(fenced_directives("`READ: https://example.com/a`")[0], "READ: https://example.com/a")
+
+    def test_plain_and_inline_are_left(self):
+        from dekimai.guard.repair import fenced_directives
+
+        for raw in ('MEMO: {"kind": "fact", "content": "歯医者"}', '`MEMO: {"kind": "fact"}` の形で書きます', "MEMO: の行"):
+            self.assertEqual(fenced_directives(raw), (raw, []), raw)
+
+
 class BareExpressionTest(unittest.TestCase):
     def test_reads_expression_and_drops_mental_answer(self):
         from dekimai.guard.repair import bare_expression

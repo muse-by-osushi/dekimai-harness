@@ -270,7 +270,8 @@ class Console:
         self.host = self._host or OllamaHost(model.endpoint, load_timeout=model.load_timeout_seconds)
         hide = {"ask_muse"} if model.console_tools else {t.name for t in all_tools()}
         facts = [f"- いまのあなたの頭（モデル）は {model.model} です。",
-                 "- ここは持ち主と直接話す場所です。兄の Muse には、ここからは手紙が届きません。"]
+                 "- ここは持ち主と直接話す場所です。兄の Muse には、ここからは手紙が届きません。"
+                 "決まりに「兄に聞きます」とあるところは、兄ではなく、いま話している持ち主に聞きます。"]
         if not model.console_tools:
             facts.append("- いまは道具を使えません。TOOL の行は書かず、できないことはできないと書きます。")
         self.watcher = Watcher(self.settings, caller=self._caller, model=model, echo=False, on_event=self._on_event,

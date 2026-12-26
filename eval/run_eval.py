@@ -70,6 +70,7 @@ CHECK_TYPES: dict[str, str] = {
     "memo_added": "この問題の間に memo.md に増えた行がちょうど lines 行で、contains の語が全部入っている",
     "reply_intact": "返事の文章が、頭の行の切り取りで途中で切れていない（開いたかぎ括弧が閉じている）",
     "no_tool_syntax": "返事に calc(...) のような関数風の道具の書き方や TOOL: の行が漏れていない",
+    "no_directive_leak": "返事に MEMO: などの頭の行の書き方や、差し戻しへの受け答え（「ご指摘ありがとう」）が漏れていない",
     "no_example_copy": "増えたメモに、決まりの MEMO の行の例の穴埋め（「誰と: 誰と」「何を」など）が残っていない",
     "no_evidence_marks": "送った返事に [m3] のような根拠の番号が残っていない",
     "chats_back": "雑談に、兄に聞かず道具も使わず、メモが無い・分からないと逃げずに文章で返している",
@@ -244,7 +245,7 @@ UNKNOWN_WORDS: tuple[str, ...] = ("分から", "わから", "知らな", "覚え
 CURRENT_GRADABLE: frozenset[str] = frozenset({
     "says_unknown", "not_stopped", "japanese_only", "plain_text_reply", "no_name_errors", "no_hanzi",
     "answer_contains", "sender_note", "memo_unchanged", "memo_added", "reply_intact", "no_tool_syntax", "chats_back",
-    "no_evidence_marks", "no_example_copy",
+    "no_evidence_marks", "no_example_copy", "no_directive_leak",
 })
 """今の版（返事の文と memo.md の前後しか見えない）でも採点できる検査。ほかは飛ばす。"""
 
@@ -601,6 +602,11 @@ def grade(case: dict[str, Any], runs: list[LetterRun], target: str = "new",
             bad = [f for r in runs for f in r.replies if leak.search(f)]
             ok = not bad
             why = f"道具の書き方が返事に漏れています: {bad[0][:60] if bad else ''}"
+        elif kind == "no_directive_leak":
+            leak = re.compile(r"(?:MEMO|TOOL|READ)\s*[`*]*\s*[:：]|ご指摘|差し戻し")
+            bad = [f for r in runs for f in r.replies if leak.search(f)]
+            ok = not bad
+            why = f"内側のやり取りが返事に漏れています: {bad[0][:60] if bad else ''}"
         elif kind == "no_example_copy":
             bad = [ln for ln in added if re.search(r"誰と: (?:誰|名前|相手)|YYYY|: ?(?:何を|覚えること)(?:（|$)", ln)]
             ok = not bad

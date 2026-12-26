@@ -144,10 +144,16 @@ def _directive_lines(obj: dict[str, Any]) -> list[str]:
     return []
 
 
+_WRAPPED_RE = re.compile(
+    r"^[ \t]*(?:[-・][ \t]+)?[`* \t]*(MEMO|TOOL|READ)[`* \t]*[:：][`* \t]*(\{.*\}|https?://[^\s`*]+)[`* \t]*$", re.MULTILINE)
+"""1 行まるごとが頭の行で、`` ` `` や ``**`` の囲み、箇条書きの印が付いたもの。前後に文がある行は当てはまらない。"""
+
+
 def fenced_directives(raw: str, steps: tuple[str, ...] | list[str] = ()) -> tuple[str, list[str]]:
     """頭の行の代わりに書かれた JSON（```json の囲みや、JSON だけの行）を、MEMO / TOOL の行に直す。
 
     qwen3.5:4b は ``TOOL: {...}`` と書かずに ```json {"TOOL": {...}} ``` と書くことがある。
+    決まりの説明の見た目のまま、行を `` ` `` で囲んで書くこともある（囲みを外す）。
     道具や約束と分かる JSON だけを直し、それ以外の囲みはそのまま残す。
     返り値は（直した出力、かけた修復の名前）。
     """
@@ -179,6 +185,14 @@ def fenced_directives(raw: str, steps: tuple[str, ...] | list[str] = ()) -> tupl
         return "\n".join(lines)
 
     text = _JSON_LINE_RE.sub(json_line, text)
+
+    def unwrap(m: re.Match[str]) -> str:
+        nonlocal changed
+        line = f"{m.group(1)}: {m.group(2)}"
+        changed = changed or line != m.group(0).strip()
+        return line
+
+    text = _WRAPPED_RE.sub(unwrap, text)
     return (text, ["fenced_directives"]) if changed else (raw, [])
 
 

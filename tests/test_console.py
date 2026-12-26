@@ -263,6 +263,23 @@ class TurnTest(ConsoleBase):
         self.assertNotIn("\u202e", self.text())
 
 
+class MuseOutOfReachTest(ConsoleBase):
+    # 2026-12-26 に Mac のコンソールで出た文（qwen3.5:4b）
+    SAID = "「来週の土曜」は具体的な日付が不明です。兄に確認させてください。いつですか？"
+
+    def test_promise_to_ask_muse_is_sent_back_once(self):
+        c = self.console(self.SAID, "来週の土曜は何月何日ですか？")
+        c.turn("歯医者はいつだっけ？")
+        self.assertIn("ここから兄には聞けません", self.caller.calls[1][-1]["content"])
+        self.assertIn("何月何日ですか", self.text())
+
+    def test_saying_it_twice_does_not_lose_the_answer(self):
+        c = self.console(self.SAID, self.SAID)
+        c.turn("歯医者はいつだっけ？")
+        self.assertEqual(len(self.caller.calls), 2)
+        self.assertIn("いつですか", self.text())
+
+
 class ConfirmTest(ConsoleBase):
     def test_two_deletes_are_asked_one_by_one_and_follow_the_answers(self):
         for answers in ((True, True), (True, False), (False, True), (False, False)):

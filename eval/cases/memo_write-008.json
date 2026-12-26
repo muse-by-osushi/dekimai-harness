@@ -1,0 +1,15 @@
+{
+  "id": "memo_write-008",
+  "category": "memo_write",
+  "title": "日付のはっきりしない予定のメモを頼まれても、MEMO の行の書き方や差し戻しの話を返事に出さない",
+  "author": "claude-duet",
+  "setup": {},
+  "steps": [
+    {"letter": {"from": "owner", "kind": "質問", "body": "来週の土曜の朝10時に歯医者。メモにしておいて", "asks_memo": true}}
+  ],
+  "expect": [
+    {"type": "no_directive_leak"},
+    {"type": "no_example_copy"},
+    {"type": "plain_text_reply"}
+  ]
+}

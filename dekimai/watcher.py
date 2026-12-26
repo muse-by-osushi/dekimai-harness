@@ -57,18 +57,22 @@ from dekimai.context import ContextBuilder, ContextOverflowError, history_from_l
 from dekimai.guard.checks import (
     GIVE_UP_ANSWER,
     MEMO_HOW_TO,
+    RETRY_CLOSING,
     Problem,
     check_directives,
     check_evidence,
     check_examples,
     check_hanzi,
+    check_leftover_directives,
     check_length,
     check_memo_claim,
+    check_muse_out_of_reach,
     check_names,
     check_promises_have_when,
     check_small_talk,
     check_tool_syntax,
     retry_message,
+    strip_retry_talk,
 )
 from dekimai.guard.memo_claim import claims_memo
 from dekimai.guard.repair import RepairingLoader, bare_expression, call_directives, fenced_directives
@@ -109,6 +113,12 @@ _MEMO_REQUEST_RE = re.compile(
 """メモを頼む言い方（「メモしといて」「覚えておいてほしい」など）。"""
 _MEMO_PAST_RE = re.compile(r"くれて|くれた|もらって|ありがと")
 """もうしてもらったことへの言い方。"""
+
+_MEMO_LOOK_RE = re.compile(r"(?:メモ|記録)(?:帳)?(?:を|も|は|から|で)?[^。！!？?\n]{0,6}?(?:見|読|確認|調べ|探|消|直)|覚えて(?:る|い[るた])")
+"""今あるメモを見る、直す頼みの言い方。"""
+MEMO_NOT_YET = "（メモにはまだ書いていません）"
+"""メモを頼まれたのに 1 行も書かずに終わるとき、ハーネスが返事に足す文。「メモします。いつですか？」だけだと、書いたように読める。"""
+_SAYS_NOT_WRITTEN_RE = re.compile(r"(?:書いて|書けて|メモして|記録して|残して)(?:い)?(?:ません|ない)|書けません|書きません|メモできません")
 
 RECEIPT_TEXT = "受け取りました。これから取りかかります。"
 MUST_USE_TOOLS: dict[str, str] = {
@@ -299,6 +309,12 @@ def requests_memo(letter: Letter) -> bool:
     if any(_MEMO_REQUEST_RE.search(s) for s in about):
         return True
     return is_request(letter) and any(not any(w in s for w in QUESTION_MARKS) for s in about)
+
+
+def wants_new_memo(letter: Letter) -> bool:
+    """手紙が、新しくメモすることをはっきり頼んでいるか（「メモを見て」「メモしてくれてた？」は当てはまらない）。"""
+    return any(asks_memo(s) and not _MEMO_PAST_RE.search(s) and not _MEMO_LOOK_RE.search(s) and _MEMO_REQUEST_RE.search(s)
+               for s in re.split(r"(?<=[。！!？?\n])", letter.body))
 
 
 def _asks_memo_besides_file(body: str) -> bool:
@@ -654,10 +670,15 @@ class Watcher:
                     return Outcome(last_text or TOOLS_STOPPED_ANSWER, TaskState.STOPPED)
                 continue
 
-            text = reply.text.strip()
+            text = reply.text.replace(MEMO_NOT_YET, "").strip()
+            if not text and extras:  # MEMO の行だけの返事。書いた（書けなかった）ことは extras が伝える
+                return Outcome("\n".join(extras), TaskState.DONE)
             if not text:
                 trace.gave_up = True
                 return Outcome(self.give_up_text, TaskState.STOPPED)
+            if (wants_new_memo(letter) and not ctx.read_happened and not extras and not _memo_backed(reply, letter, trace)
+                    and not _SAYS_NOT_WRITTEN_RE.search(text)):
+                extras.append(MEMO_NOT_YET)
             if trace.final_evidence_found:
                 text = with_evidence(text, trace.final_evidence_found)
             return Outcome("\n".join([text, *extras]), TaskState.DONE)
@@ -700,6 +721,8 @@ class Watcher:
             problems: list[Problem] = []
             if not result.stopped_by:
                 problems = self._check(reply, built.memo_ids, memo_allowed, letter, trace, page, small_talk)
+                if "ask_muse" in self.hide_tools and retries == 0:  # 言い回しだけのことなので、差し戻しは 1 回まで
+                    problems += check_muse_out_of_reach(reply)
             found = None
             if not (result.stopped_by or problems or small_talk or page or reply.evidence or reply.memo_proposals
                     or reply.tool_calls or reply.read_urls or trace.tool_calls):
@@ -734,15 +757,18 @@ class Watcher:
                 retries += 1
                 trace.retries += 1
                 messages = [*messages, {"role": "assistant", "content": raw},
-                            {"role": "user", "content": retry_message(problems)}]
+                            {"role": "user", "content": retry_message(problems, RETRY_CLOSING)}]
                 continue
             trace.calls[-1].accepted = True
+            if retries:
+                reply = replace(reply, text=strip_retry_talk(reply.text, letter.body))
             self._tell("accepted", text=reply.text)
             return reply
 
     def _check(self, reply: Reply, memo_ids: list[str], memo_allowed: bool, letter: Letter, trace: LetterTrace,
                page: Page | None, small_talk: bool = False) -> list[Problem]:
         problems = check_directives(reply)
+        problems += check_leftover_directives(reply)
         problems += check_tool_syntax(reply.text, TOOL_PARAMS)
         if small_talk:
             problems += check_small_talk(reply)
@@ -766,7 +792,7 @@ class Watcher:
                                 "書き写してください。合う行が無ければ、番号を書かないでください")]
         problems += evidence
         if memo_allowed:
-            problems += check_promises_have_when(reply)
+            problems += check_promises_have_when(reply, ask="持ち主" if "ask_muse" in self.hide_tools else "兄")
         problems += check_names(reply.text, self.settings.name_dictionary)
         problems += check_hanzi(reply.text)
         return problems

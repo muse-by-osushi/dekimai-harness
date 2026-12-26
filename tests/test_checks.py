@@ -5,11 +5,14 @@ from dekimai.guard.checks import (
     check_directives,
     check_evidence,
     check_hanzi,
+    check_leftover_directives,
     check_length,
+    check_muse_out_of_reach,
     check_names,
     check_promises_have_when,
     check_small_talk,
     check_tool_syntax,
+    strip_retry_talk,
 )
 from dekimai.guard.memo_claim import claims_memo
 from dekimai.guard.support import find_support
@@ -33,6 +36,35 @@ class DirectiveAndEvidenceTest(unittest.TestCase):
 
     def test_length(self):
         self.assertTrue(check_length(parse_reply("あ" * 401)))
+
+
+class InnerTalkTest(unittest.TestCase):
+    """ハーネスとモデルの間の書き方や話が、手紙の返事に出ないようにする。"""
+
+    def test_leftover_directive(self):
+        for text in ('メモします。`MEMO: {"kind": "fact"', '**TOOL:** {"name": "calc"} を使います', "読みます READ: https://example.com/"):
+            self.assertEqual([p.check for p in check_leftover_directives(parse_reply(text))], ["directive_inline"], text)
+        for text in ("MEMO という言葉の意味は覚え書きです。", "TODO: 牛乳", "メモ: 図書館は月曜が休み"):
+            self.assertEqual(check_leftover_directives(parse_reply(text)), [], text)
+
+    def test_muse_out_of_reach(self):
+        for text in ("兄に確認させてください。", "兄の Muse に聞いてみます。", "兄に確認します。", "分からないので兄に聞きます。"):
+            self.assertTrue(check_muse_out_of_reach(parse_reply(text)), text)
+        for text in ("兄に聞かれて、自分で決めた名前です。", "手紙で兄に聞いてみてください。", "ここから兄には聞けません。",
+                     "兄に教わりました。", "兄に確認しましたか？"):
+            self.assertEqual(check_muse_out_of_reach(parse_reply(text)), [], text)
+
+    def test_retry_talk_is_removed(self):
+        for text, want in (
+            ("ご指摘ありがとうございます。月曜が休みです。", "月曜が休みです。"),
+            ("月曜が休みです。\n差し戻しを受けて書き直しました。", "月曜が休みです。"),
+            ("ご指摘の通り、`MEMO:` の行を忘れていました。「いつですか？」と聞くべきでした。いつですか？", "いつですか？"),
+            ("ご指摘ありがとうございます。", "ご指摘ありがとうございます。"),
+            ("昨日のうちに出すべきでした。", "昨日のうちに出すべきでした。"),
+            ("月曜が休みです [m2]。\n\n火曜は開いています。", "月曜が休みです [m2]。\n\n火曜は開いています。"),
+        ):
+            self.assertEqual(strip_retry_talk(text, "図書館の休みは？"), want)
+        self.assertEqual(strip_retry_talk("差し戻しはつらいですね。寝ましょう。", "差し戻し、つらいよね"), "差し戻しはつらいですね。寝ましょう。")
 
 
 class MemoClaimTest(unittest.TestCase):
