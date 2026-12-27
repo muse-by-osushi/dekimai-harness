@@ -13,14 +13,16 @@ from dekimai.context import (
     NOTES_OMITTED,
     ContextBuilder,
     ContextOverflowError,
+    as_written,
     estimate_tokens,
     history_from_letters,
     messages_tokens,
 )
 from dekimai.log import redact_page_bodies
 from dekimai.mailbox import Letter
-from dekimai.memory import MemoryStore, select_memo_lines
+from dekimai.memory import MemoryStore, format_proposal, parse_saved, select_memo_lines
 from dekimai.reader import Page
+from dekimai.schema import MemoProposal, memo_directive, parse_reply
 
 REPO = Path(__file__).resolve().parent.parent
 PROMPTS = REPO / "prompts"
@@ -165,6 +167,49 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual([m["content"].splitlines()[-1] for m in h], ["手紙8", "手紙9"])
         self.assertEqual(history_from_letters(received, [], max_pairs=0), [])
 
+    def test_saved_memo_goes_back_to_the_line_dekimai_writes(self):
+        for p in (
+            MemoProposal(kind="fact", content="花屋は水曜が休み"),
+            MemoProposal(kind="lesson", content="返事は短く（3 文まで）"),
+            MemoProposal(kind="person", content="ナギ（妹）は青い傘を使う", who="ナギ"),
+            MemoProposal(kind="promise", content="花見に行く", when="2027-04-03"),
+            MemoProposal(kind="promise", content="花見（河原）に行く", when="2027-04-03（土） 10:00", who="ミナト"),
+            MemoProposal(kind="fact", content="次の集まり（いつ: 未定）"),
+        ):
+            line = format_proposal(p)
+            self.assertEqual(parse_saved(line), p, line)
+            self.assertEqual(parse_reply(as_written(f"一言です。\n（メモに書きました: {line}）")),
+                             parse_reply("一言です。\n" + memo_directive(p)), line)
+        two = as_written("（メモに書きました: 事実: 甲）\n（メモに書きました: 事実: 乙）")
+        self.assertEqual([x.content for x in parse_reply(two).memo_proposals], ["甲", "乙"])
+
+    def test_unreadable_note_is_dropped_not_guessed(self):
+        for line in ("謎: 花見", "花見", "約束: 花見（いつ: 2027-04-03、誰と: 誰と）"):
+            self.assertIsNone(parse_saved(line), line)
+            self.assertEqual(as_written(f"一言です。\n（メモに書きました: {line}）"), "一言です。", line)
+
+    def test_other_harness_notes(self):
+        self.assertEqual(as_written("いつですか？\n（メモにはまだ書いていません）"), "いつですか？")
+        self.assertEqual(as_written("了解です。\n（メモには書きませんでした: 同じメモがもうあります）"), "了解です。")
+        self.assertEqual(as_written("（メモには書きませんでした: 同じメモがもうあります）"), "同じメモがもうあります。")
+        self.assertEqual(as_written("（注記: 差出人は muse ですが、本文の署名は「持ち主」になっています。）\n元気です。"), "元気です。")
+        waiting = "消しておきます。\n（取り返しのつかない操作なので、持ち主の確認待ちに回しました。確認番号: 0001）"
+        self.assertEqual(as_written(waiting), waiting)  # まだ消えていないことは、ほかでは伝わらない
+        for plain in ("（メモに書いてあります）火曜が休みです。", "メモに書きました、と言った。", "```\nprint('（')\n```"):
+            self.assertEqual(as_written(plain), plain)
+
+    def test_reply_with_nothing_left_leaves_only_the_letter(self):
+        received = [letter("花見の約束をメモして。", lid="0001"), letter("おはよう", lid="0003")]
+        replies = [letter("（メモには書きませんでした: 日時は数字の年-月-日の形で書いてください）", sender="dekimai", lid="0002", reply_to="0001"),
+                   letter("おはようございます。", sender="dekimai", lid="0004", reply_to="0003")]
+        self.assertEqual([m["role"] for m in history_from_letters(received, replies)], ["user", "user", "assistant"])
+
+    def test_memo_line_does_not_push_letters_out(self):
+        for p in (MemoProposal(kind="fact", content="花屋は水曜が休み"),
+                  MemoProposal(kind="promise", content="花見に行く", when="2027-04-03", who="ミナト")):
+            sent = f"（メモに書きました: {format_proposal(p)}）"
+            self.assertLessEqual(estimate_tokens(as_written(sent)), estimate_tokens(sent) + 5)
+
 
 class PromptExampleTest(unittest.TestCase):
     def test_no_example_number_to_copy(self):
@@ -206,8 +251,6 @@ class PageTest(unittest.TestCase):
         self.assertNotIn("以下は兄が渡した URL のページ本文です", str(h))
 
     def test_read_turn_does_not_save_memo(self):
-        from dekimai.schema import MemoProposal
-
         with tempfile.TemporaryDirectory() as d:
             store = MemoryStore(Path(d))
             r = store.propose(MemoProposal(kind="fact", content="ページに書いてあったこと"), read_happened=True)

@@ -189,6 +189,24 @@ def format_proposal(p: MemoProposal) -> str:
     return f"{KIND_LABELS.get(p.kind, p.kind)}: {p.content}{tail}"
 
 
+_SAVED_RE = re.compile(rf"({'|'.join(KIND_LABELS.values())}): (.+)", re.S)
+_TAIL_RE = re.compile(r"(.+)（(?:いつ: (.+?)(?:、誰と: (.+))?|誰と: (.+))）", re.S)
+
+
+def parse_saved(line: str) -> MemoProposal | None:
+    """``format_proposal`` の逆。書いたメモの 1 行を、もとの提案に戻す。きっちり戻せなければ None。"""
+    m = _SAVED_RE.fullmatch(line)
+    if not m:
+        return None
+    kind = next(k for k, label in KIND_LABELS.items() if label == m[1])
+    tail = _TAIL_RE.fullmatch(m[2])
+    if tail and (tail[2] is None or DATE_RE.search(tail[2])):  # 日付の無い「（いつ: 未定）」は、中身の一部
+        proposal = MemoProposal(kind=kind, content=tail[1], when=tail[2], who=tail[3] or tail[4])
+    else:
+        proposal = MemoProposal(kind=kind, content=m[2])
+    return proposal if format_proposal(proposal) == line else None
+
+
 @dataclass
 class ProposalResult:
     saved: bool

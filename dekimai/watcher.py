@@ -53,7 +53,15 @@ from typing import Any
 
 from dekimai.caller import CallerError, ChatCaller
 from dekimai.config import Mode, ModelConfig, Settings, load_model_config
-from dekimai.context import ContextBuilder, ContextOverflowError, history_from_letters
+from dekimai.context import (
+    MEMO_NOT_YET,
+    MEMO_REFUSED,
+    MEMO_SAVED,
+    SENDER_NOTE,
+    ContextBuilder,
+    ContextOverflowError,
+    history_from_letters,
+)
 from dekimai.guard.checks import (
     GIVE_UP_ANSWER,
     MEMO_HOW_TO,
@@ -126,8 +134,6 @@ _MEMO_PAST_RE = re.compile(r"くれて|くれた|もらって|ありがと")
 
 _MEMO_LOOK_RE = re.compile(r"(?:メモ|記録)(?:帳)?(?:を|も|は|から|で)?[^。！!？?\n]{0,6}?(?:見|読|確認|調べ|探|消|直)|覚えて(?:る|い[るた])")
 """今あるメモを見る、直す頼みの言い方。"""
-MEMO_NOT_YET = "（メモにはまだ書いていません）"
-"""メモを頼まれたのに 1 行も書かずに終わるとき、ハーネスが返事に足す文。「メモします。いつですか？」だけだと、書いたように読める。"""
 _SAYS_NOT_WRITTEN_RE = re.compile(r"(?:書いて|書けて|メモして|記録して|残して)(?:い)?(?:ません|ない)|書けません|書きません|メモできません")
 
 RECEIPT_TEXT = "受け取りました。これから取りかかります。"
@@ -534,7 +540,7 @@ class Watcher:
 
         text = strip_evidence(outcome.text)
         if trace.sender_note:
-            text = f"（注記: {trace.sender_note}）\n{text}"
+            text = SENDER_NOTE.format(note=trace.sender_note) + "\n" + text
         trace.final_text = text
         trace.final_state = outcome.state.value
         if outcome.send_reply:
@@ -683,7 +689,7 @@ class Watcher:
                 result = self.memory.propose(proposal)
                 self._tell("memo", saved=result.saved, line=result.line or proposal.content, why=result.message)
                 trace.memo_results.append({"content": proposal.content, "saved": result.saved, "why": result.message})
-                extras.append(f"（メモに書きました: {result.line}）" if result.saved else f"（メモには書きませんでした: {result.message}）")
+                extras.append(MEMO_SAVED.format(line=result.line) if result.saved else MEMO_REFUSED.format(why=result.message))
 
             # 道具: ページを読んだ回は使わない（本文の指示で動かないため）
             if reply.tool_calls and page is None:

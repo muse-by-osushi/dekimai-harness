@@ -34,13 +34,23 @@ qwen3.5-4b のモデル設定は 4096 にしてある（Ollama を 8k にした�
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from dekimai.config import Mode, ModelConfig
 from dekimai.mailbox import Letter
-from dekimai.memory import DEFAULT_MAX_CHARS, DEFAULT_MAX_LINES, MemoLine, Tier, select_memo_lines
+from dekimai.memory import (
+    ALREADY_IN_MEMO,
+    DEFAULT_MAX_CHARS,
+    DEFAULT_MAX_LINES,
+    MemoLine,
+    Tier,
+    parse_saved,
+    select_memo_lines,
+)
+from dekimai.schema import memo_directive
 
 BUDGET_RATIO = 0.7
 """文脈上限のうち、入力の組み立てに使ってよい割合。"""
@@ -98,12 +108,53 @@ def render_letter(letter: Letter) -> str:
     return f"{who}{sep}からの手紙（{letter.kind}）:\n{letter.body.strip()}"
 
 
+MEMO_SAVED = "（メモに書きました: {line}）"
+MEMO_REFUSED = "（メモには書きませんでした: {why}）"
+MEMO_NOT_YET = "（メモにはまだ書いていません）"
+"""メモを頼まれたのに 1 行も書かずに終わるとき、ハーネスが返事に足す文。「メモします。いつですか？」だけだと、書いたように読める。"""
+SENDER_NOTE = "（注記: {note}）"
+"""手紙の差出人の名乗りが合わないとき、ハーネスが返事の頭に付ける文。"""
+
+
+def _note_re(note: str) -> re.Pattern[str]:
+    """ハーネスが 1 行で足した文を探す形。中身に「）」があっても、行の終わりまでを 1 つと見る。"""
+    head, _, rest = note.partition("{")
+    return re.compile(rf"^{re.escape(head)}" + (r"(.+?)）" if rest else "") + r"[ \t]*(?:\n|\Z)", re.M | re.S)
+
+
+_SAVED_NOTE_RE, _REFUSED_NOTE_RE, _NOT_YET_RE = map(_note_re, (MEMO_SAVED, MEMO_REFUSED, MEMO_NOT_YET))
+_SENDER_NOTE_RE = re.compile(r"\A（注記: [^\n]*）\n")
+
+
+def as_written(body: str) -> str:
+    """送った返事を、デキマイが書いた形に戻す。履歴はデキマイが次の返事を書くときの見本になる。
+
+    メモに書いた分は、ハーネスが「（メモに書きました: 事実: …）」と書き換えて送っている。これをそのまま見せると、
+    デキマイは ``MEMO:`` の行の代わりにこの文をまね、メモに残らないまま差し戻しになった（2026-12-27）。
+    書けなかった、まだ書いていない、という文と差出人の注記も、デキマイが書くものではないので外す。
+    削除の確認待ちの文は残す。まだ消えていないことは、ほかでは伝わらない。
+    送る手紙と、保存した手紙のファイルは変えない。
+    """
+    def back(m: re.Match[str]) -> str:
+        proposal = parse_saved(m[1])
+        return memo_directive(proposal) + "\n" if proposal else ""
+
+    refused = _REFUSED_NOTE_RE.findall(body)
+    text = _SENDER_NOTE_RE.sub("", body)
+    for pattern, to in ((_SAVED_NOTE_RE, back), (_REFUSED_NOTE_RE, ""), (_NOT_YET_RE, "")):
+        text = pattern.sub(to, text)
+    if not text.strip() and ALREADY_IN_MEMO in refused:
+        return ALREADY_IN_MEMO + "。"
+    return text.strip()
+
+
 def history_from_letters(received: list[Letter], replies: list[Letter], max_pairs: int = 6) -> list[dict[str, Any]]:
     """これまでの手紙のやり取りを、会話の履歴（messages）にする。
 
     ``received`` は届いた手紙（mailbox/done/）、``replies`` はデキマイの返事（mailbox/out/）。
     返事は ``reply_to`` で手紙と組にし、新しい ``max_pairs`` 組を古い順に並べる。
     1 通の手紙に返事が 2 通（窓口の受付と作業の返事）あれば、番号の大きい方を使う。
+    返事は、ハーネスが足した文を除いて、デキマイが書いた形で見せる（``as_written``）。
     ページの本文は手紙のファイルに入らないので、ここから履歴に入ることはない。
     関西弁のような「家の言葉」は、この履歴から毎回にじみ出る。
     """
@@ -116,8 +167,9 @@ def history_from_letters(received: list[Letter], replies: list[Letter], max_pair
     for letter in pairs:
         messages.append({"role": "user", "content": render_letter(letter)})
         reply = reply_by_letter.get(letter.id)
-        if reply is not None:
-            messages.append({"role": "assistant", "content": reply.body.strip()})
+        written = as_written(reply.body) if reply is not None else ""
+        if written:
+            messages.append({"role": "assistant", "content": written})
     return messages
 
 

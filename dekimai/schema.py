@@ -59,6 +59,12 @@ class MemoProposal:
             self.who = None
 
 
+def memo_directive(p: MemoProposal) -> str:
+    """提案を、デキマイが書く ``MEMO:`` の行の形にする。"""
+    fields = {"kind": p.kind, "content": p.content, "when": p.when, "who": p.who}
+    return "MEMO: " + json.dumps({k: v for k, v in fields.items() if v}, ensure_ascii=False)
+
+
 @dataclass
 class DirectiveError:
     """頭の行が読めなかったもの。形式崩れとして数え、差し戻しに使う。"""

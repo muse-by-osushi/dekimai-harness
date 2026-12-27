@@ -423,11 +423,13 @@ class EvidenceStripFlowTest(WatcherTestBase):
         w.run_once()
         self.assertIn("（メモに書きました: 約束: ミナト", self.replies_to(first.id)[0].body)
         self.post("スケートはいつ？ メモを探して。")
-        w = self.watcher(caller)  # 再起動しても、履歴は送った文のまま
+        w = self.watcher(caller)  # 再起動しても、履歴はデキマイが書いた形で残る
         w.run_once()
         seen = "\n".join(m["content"] for c in caller.calls for m in c["messages"])
         self.assertIn("- 事実: 近所の図書館は月曜が休み", seen)
-        self.assertIn("（メモに書きました: 約束: ミナト", seen)
+        self.assertIn(line, seen)
+        self.assertNotIn("（メモに書きました", seen)  # ハーネスの書き方を見せると、まねてメモに残らない
+        self.assertIn("（メモに書きました: 約束: ミナト", self.replies_to(first.id)[0].body)  # 送った手紙は変えない
         self.assertIn("道具 memo_search", seen)
         self.assertNotRegex(seen, r"[\[［]m\d|\bm\d+:|番号")
         self.assertEqual(len(self.sent()), 3)  # 受付、返事、返事
