@@ -30,6 +30,9 @@ class DirectiveAndEvidenceTest(unittest.TestCase):
 
     def test_length(self):
         self.assertTrue(check_length(parse_reply("あ" * 401)))
+        code = "```python\n" + "x = 1\n" * 80 + "```\n"
+        self.assertEqual(check_length(parse_reply(code + "あ" * 300)), [])
+        self.assertTrue(check_length(parse_reply(code + "あ" * 401)))
 
 
 class InnerTalkTest(unittest.TestCase):

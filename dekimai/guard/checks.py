@@ -46,10 +46,13 @@ def check_leftover_directives(reply: Reply) -> list[Problem]:
                                         f"{m.group(1)}: から始めて、記号で囲まずに 1 行で書いてください")]
 
 
+_FENCE_RE = re.compile(r"```.*?(?:```|\Z)", re.S)
+
+
 def check_length(reply: Reply, max_chars: int = 400) -> list[Problem]:
-    """文章の長さを調べる。"""
-    if len(reply.text) > max_chars:
-        return [Problem("length", f"返事は {max_chars} 文字以内にしてください")]
+    """文章の長さを調べる。コードの囲みは数えない（コードを削って短くしてしまうため。全体の長さは打ち切りの上限が見る）。"""
+    if len(_FENCE_RE.sub("", reply.text)) > max_chars:
+        return [Problem("length", f"返事は、コードを除いて {max_chars} 文字以内にしてください")]
     return []
 
 
