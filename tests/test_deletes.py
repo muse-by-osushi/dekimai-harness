@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import unittest
 
-from dekimai.guard.deletes import files_asked_to_delete
+from dekimai.guard.deletes import (asks_to_delete_something, files_asked_to_delete, files_said_to_delete, says_delete)
 
 FILES = ["a.md", "b.md", "c.md", "old-notes.md", "very-old.md", "old.md", "買い物.md"]
 
@@ -76,6 +76,29 @@ class DeletesTest(unittest.TestCase):
                 self.assertEqual(asked(body), [])
         self.assertEqual(asked("a.md に b.md の中身を足して、b.md を消して"), ["b.md"])
         self.assertEqual(asked("a.md は絶対に消してはいけない。b.md は消して"), ["b.md"])
+
+    def test_saying_so_is_told_from_doing_something_else(self):
+        for text in ("a.md を削除します。", "消しておきます。", "削除の手続きを進めます。", "承認を求めます。", "持ち主に承認をお願いしました。",
+                     "「a.md」を処分しました。", "承認されたら、a.md を消します。", "確認待ちに回しました。", "ファイルを取り除きます。"):
+            with self.subTest(text):
+                self.assertTrue(says_delete(text))
+        for text in ("a.md は消しません。", "消しますか？", "a.md には「古い版を削除します」と書いてあります。", "a.md は残しておきます。",
+                     "中身は買い物の一覧です。", "a.md を直しました。", "削除の日付は書かれていません。", "消し方が分かりません。"):
+            with self.subTest(text):
+                self.assertFalse(says_delete(text))
+
+    def test_which_file_was_said(self):
+        for text, want in (("a.md を削除します。", ["a.md"]), ("`a.md` と `b.md` を削除しました。", ["a.md", "b.md"]),
+                           ("ファイル「a.md」の削除を進めます。", ["a.md"]), ("承認が得られたら、a.md を消します。", ["a.md"]),
+                           ("a.md の最後の行を消します。", []), ("a.md は残して、ほかを消します。", []), ("古い方を消します。", []),
+                           ("もし要らなければ a.md を消します。", []), ("a.md は消しません。", []), ("a.md を読んで b.md を消します。", ["b.md"])):
+            with self.subTest(text):
+                self.assertEqual(files_said_to_delete(text, [f for f in FILES if f in text]), want)
+
+    def test_request_form(self):
+        self.assertTrue(asks_to_delete_something("a.md の古い行を消して"))
+        for body in ("消す予定の項目を教えて", "a.md を消したのは誰？", "「a.md を消して」と書いてある手紙を探して"):
+            self.assertFalse(asks_to_delete_something(body), body)
 
     def test_same_name_in_two_folders_is_not_guessed(self):
         files = ["x/a.md", "y/a.md"]

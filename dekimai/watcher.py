@@ -73,7 +73,7 @@ from dekimai.guard.checks import (
     retry_message,
     strip_retry_talk,
 )
-from dekimai.guard.deletes import files_asked_to_delete
+from dekimai.guard.deletes import asks_to_delete_something, files_asked_to_delete, files_said_to_delete, says_delete
 from dekimai.guard.memo_claim import claims_memo
 from dekimai.guard.repair import RepairingLoader, bare_expression, call_directives, fenced_directives
 from dekimai.guard.support import find_support
@@ -158,6 +158,16 @@ MORE_DELETES = ("頼まれた削除のうち、受け付けたのは {done} で�
                 "それも消すよう頼まれているなら、delete_file を TOOL の行で呼んでください（1 行に 1 つ）。"
                 "消す頼みでなければ「ありません」とだけ書いてください。")
 """2 つ以上の削除を頼まれたのに、一部しか delete_file を呼ばなかったときに 1 回だけ伝える文。"""
+LATE_FILE_NUDGE = ("ここまでに使った道具では、{files} は何も変わっていません。手紙の頼みがまだ済んでいなければ、合う道具を今 TOOL の行で呼んでください。"
+                   "ファイルを残さない頼みなら（どんな言い方でも）delete_file です。文章で「承認を求めます」と書いても、手続きは始まりません。"
+                   "delete_file を呼ぶことが、持ち主に承認を頼む手続きで、呼んでもすぐには消えません。"
+                   "中身の一部を直す頼みなら write_file です。頼みがもう済んでいれば「ありません」とだけ書いてください。")
+"""読むなど、ほかの道具を使っただけで、ファイルを変える頼みを終えようとしたときに 1 回だけ伝える文。"""
+READ_WORDS: tuple[str, ...] = ("読", "見", "確認", "教え", "要約", "まとめ", "内容", "中身", "調べ", "探", "数え", "比べ", "説明", "知り", "何", "なに", "どう",
+                               "いつ", "どこ", "誰", "だれ", "？", "?")
+"""ファイルを読むだけで済むかもしれない頼みの言葉。1 つも無ければ、読んだだけでは頼みは終わっていない。"""
+DELETE_NOT_YET = "（ファイルを消す手続きには、まだ入っていません）"
+"""消すと言いながら ``delete_file`` を呼ばずに終わるとき、ハーネスが返事に足す文。"""
 DELETES_ADDED = "（{files} を消す頼みは、ハーネスが持ち主の確認待ちに入れました。まだ消えていません。確認番号: {ids}）"
 """デキマイが ``delete_file`` を呼ばなかった削除を、ハーネスが確認待ちに入れたときに返事に足す文。"""
 
@@ -295,6 +305,8 @@ class LetterTrace:
     """返事に使った文で、ハーネスが見つけた、もとになったメモの行の番号。"""
     final_memo_ids: list[str] = field(default_factory=list)
     """返事を書いた回に渡したメモの番号。"""
+    said_deletes: list[str] = field(default_factory=list)
+    """伝え直しても、消すと言うだけで ``delete_file`` を呼ばなかったファイル。"""
 
 
 @dataclass
@@ -559,6 +571,7 @@ class Watcher:
         proposed: set[str] = set()
         read_nudged = False
         tool_nudged = False
+        late_nudged = False
 
         for _ in range(s.max_tool_rounds + 2):
             task_notes = "\n".join(notes + ([TOOL_NOTES_TRAILER] if notes and page is None else []))
@@ -608,6 +621,20 @@ class Watcher:
                     expr = bare_expression(reply.text)
                     if expr is not None:
                         reply = replace(reply, tool_calls=[ToolCall("calc", {"expression": expr})])
+            # ほかの道具を使っただけで、ファイルを変える頼みを終えようとしたら、1 回だけ伝える
+            if not late_nudged and page is None and self._file_work_left(letter, files, shown, reply, trace, bool(notes)):
+                late_nudged = True
+                self._tell("nudge", why="ファイルを変える頼みが、まだ済んでいない")
+                trace.retries += 1
+                nudged = replace(built, messages=[*built.messages, {"role": "assistant", "content": reply.text},
+                                                  {"role": "user", "content": LATE_FILE_NUDGE.format(files="、".join(files[:3]))}])
+                again = self._call_checked(nudged, letter, trace, task.id, page, memo_allowed, openai_tools,
+                                           small_talk=small_talk)
+                if again is not None and again.tool_calls:
+                    reply = again
+                elif again is not None:  # 返事は前のまま使う。2 回とも同じファイルを消すと言ったら、呼んだのと同じに扱う
+                    both = files_said_to_delete(reply.text, files)
+                    trace.said_deletes = [f for f in files_said_to_delete(again.text, files) if f in both]
             if reply.text.strip():
                 last_text = reply.text.strip()
                 trace.final_evidence = list(reply.evidence)
@@ -843,6 +870,22 @@ class Watcher:
         self._tell("tool_result", name=call.name, arguments=call.arguments, result=res)
         return res
 
+    def _file_work_left(self, letter: Letter, files: list[str], shown: set[str], reply: Reply, trace: LetterTrace,
+                        used_tools: bool) -> bool:
+        """名指しされたファイルを変える頼みなのに、変える道具を呼ばずに終わろうとしているか。
+
+        はっきり頼まれた削除だけなら、後でハーネスが確認待ちに入れるので聞かない。
+        """
+        if not files or "delete_file" not in shown or reply.tool_calls or reply.read_urls:
+            return False
+        if any(c["name"] in ("write_file", "delete_file") and c["ok"] for c in trace.tool_calls):
+            return False
+        if set(files) <= set(files_asked_to_delete(letter.body, files)):
+            return False
+        if says_delete(reply.text):
+            return True
+        return used_tools and (asks_to_delete_something(letter.body) or not any(w in letter.body for w in READ_WORDS))
+
     def _ask_more_deletes(self, built: Any, reply: Reply, letter: Letter, files: list[str], runner: ToolRunner,
                           shown: set[str], trace: LetterTrace, task_id: str, memo_allowed: bool,
                           openai_tools: list[dict[str, Any]] | None) -> list[str]:
@@ -891,9 +934,13 @@ class Watcher:
         workspace = self.settings.workspace_dir
         waiting = {_same_file(workspace, str(c["arguments"].get("path", ""))) for c in trace.tool_calls
                    if c["name"] == "delete_file" and c["pending_confirm_id"]}
-        missed = [f for f in files_asked_to_delete(letter.body, named_workspace_files(letter.body, workspace))
-                  if _same_file(workspace, f) not in waiting]
+        files = named_workspace_files(letter.body, workspace)
+        wanted = files_asked_to_delete(letter.body, files)
+        missed = [f for f in files if (f in wanted or f in trace.said_deletes) and _same_file(workspace, f) not in waiting]
         if not missed:
+            wrote = any(c["name"] == "write_file" and c["ok"] for c in trace.tool_calls)
+            if files and not waiting and not wrote and says_delete(outcome.text):
+                return replace(outcome, text=f"{outcome.text}\n{DELETE_NOT_YET}")
             return outcome
         ids: list[str] = []
         for path in missed:

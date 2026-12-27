@@ -915,6 +915,53 @@ class TwoConfirmsTest(WatcherTestBase):
                 self.assertEqual(self.state(w), TaskState.WAITING_CONFIRM)
                 self.assertTrue(self.a.exists())
 
+    READ_A = 'TOOL: {"name": "read_file", "arguments": {"path": "a.md"}}'
+    DELETE_A = 'TOOL: {"name": "delete_file", "arguments": {"path": "a.md"}}'
+    # 消す言葉の一覧に無い頼み方。どれも「はっきり頼まれた」には数えないので、伝え直しに頼る
+    VAGUE = ("作業フォルダの a.md、もう出番がないから片づけて。", "a.md はお役御免。さよならしといて。", "作業フォルダから a.md をなくして。")
+
+    def redo(self, *replies, body):
+        self.tearDown()
+        self.setUp()
+        return self.ask(*replies, body=body)
+
+    def test_after_another_tool_a_forgotten_delete_is_told_once(self):
+        for body in self.VAGUE:
+            for end in ("中を見ました。", "削除の手続きを進めます。承認を求めます。"):
+                with self.subTest(body=body, end=end):
+                    w = self.redo(self.READ_A, end, self.DELETE_A, body=body)
+                    self.assertEqual(w.confirm.pending(), ["0001"])
+                    self.assertIn("何も変わっていません", w.caller.calls[2]["messages"][-1]["content"])
+                    self.assertTrue(self.a.exists())
+
+    def test_saying_delete_twice_counts_as_calling_it(self):
+        w = self.redo(self.READ_A, "a.md を削除します。", "承認が得られたら、a.md を消します。", body=self.VAGUE[0])
+        self.assertEqual(w.confirm.pending(), ["0001"])
+        self.assertTrue(w.traces[-1].tool_calls[-1]["by_harness"])
+        w = self.redo("a.md を削除します。", "a.md を削除します。", "a.md を削除します。", body=self.VAGUE[0])  # ほかの道具を使わないとき
+        self.assertEqual(w.confirm.pending(), ["0001"])
+
+    def test_saying_delete_without_the_file_is_not_left_as_if_done(self):
+        w = self.redo(self.READ_A, "承認を求めます。", "承認を待っています。", body=self.VAGUE[0])
+        self.assertEqual(w.confirm.pending(), [])
+        self.assertIn("消す手続きには、まだ入っていません", self.replies_to(self.letter.id)[0].body)
+
+    def test_other_file_work_is_not_pushed_to_delete(self):
+        write = 'TOOL: {"name": "write_file", "arguments": {"path": "a.md", "content": "直した"}}'
+        # 読むだけの頼みと、書き直しが済んだ頼みは、聞き直しもしない
+        for body, replies in (("作業フォルダの a.md を読んで、要点を教えて。", (self.READ_A, "買い物の一覧です。")),
+                              ("a.md から消す予定の項目を教えて。", (self.READ_A, "牛乳です。")),
+                              ("作業フォルダの a.md の最後の行を消して。", (self.READ_A, write, "最後の行を消しました。"))):
+            with self.subTest(body):
+                w = self.redo(*replies, body=body)
+                self.assertEqual(len(w.caller.calls), len(replies))
+                self.assertEqual(w.confirm.pending(), [])
+                self.assertNotIn("手続き", self.replies_to(self.letter.id)[-1].body)
+        # 1 回聞き直しても、消す頼みでなければ前の返事のまま終わる
+        w = self.redo(self.READ_A, "一覧に牛乳を足すところはありませんでした。", "ありません", body="作業フォルダの a.md に足りない物があれば足しといて。")
+        self.assertEqual(w.confirm.pending(), [])
+        self.assertIn("牛乳を足す", self.replies_to(self.letter.id)[-1].body)
+
     def test_unclear_request_adds_nothing(self):
         for body in ("作業フォルダの a.md の最後の行を消して。", "作業フォルダの a.md を消していいか確認して。",
                      "もし古ければ、作業フォルダの a.md を消して。", "作業フォルダの a.md は消さないで。b.md を読んで。"):

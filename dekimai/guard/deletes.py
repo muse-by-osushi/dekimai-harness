@@ -89,6 +89,42 @@ def files_asked_to_delete(body: str, files: list[str]) -> list[str]:
     return [f for i, f in enumerate(files) if i in asked and i not in kept]
 
 
+_SAYS_RE = re.compile(
+    r"(?:消し|消去し|削除し|処分し|破棄し|除去し|捨て|取り除き|取り除い)(?:て(?:おき|もらい|い))?(?:ます|ました)(?!か)"
+    r"|(?:削除|消去|処分|破棄)(?:する|の)?(?:手続き|操作|作業|依頼|申請)?(?:を|に|へ)?"
+    r"(?:進め|始め|行い|実行し|依頼し|申請し|頼み|移り|入り)(?:ます|ました)")
+"""「消します」「削除の手続きを進めます」のように、ファイルを消すと言っている文。"""
+_SAYS_WAITING_RE = re.compile(r"承認を(?:求め|お?願いし|依頼し|頼み|待ち|待って(?:い)?)(?:ます|ました)|確認待ちに(?:回し|入れ|し)(?:ます|ました)")
+"""「承認を求めます」。何の承認かは書かれないことがある。"""
+_AFTER_APPROVAL_RE = re.compile(r"承認[^、。\n]{0,12}?(?:たら|れば|後に?|あとに?|場合は?)、?")
+"""「承認が得られたら」。消す手続きの話なので、条件つきとは数えない。"""
+
+
+def asks_to_delete_something(body: str) -> bool:
+    """手紙に「消して」の形の頼みがあるか（何を消すのかは決めない。「消す予定の項目を教えて」は合わない）。"""
+    return bool(_REQUEST_RE.search(_QUOTE_RE.sub("「引用」", body)))
+
+
+def says_delete(text: str) -> bool:
+    """返事が、消す・承認を頼むと言っているか。言うだけで ``delete_file`` を呼んでいない返事を見つけるのに使う。"""
+    own = _QUOTE_RE.sub("「引用」", text)
+    return bool(_SAYS_RE.search(own) or _SAYS_WAITING_RE.search(own))
+
+
+def files_said_to_delete(text: str, files: list[str]) -> list[str]:
+    """``files`` のうち、返事が丸ごと消すと言っているもの（「old.md を削除します」）。"""
+    marked = _AFTER_APPROVAL_RE.sub("", _QUOTE_RE.sub("「引用」", _mark_names(text, files)))
+    said: set[int] = set()
+    for sentence in _SENTENCE_RE.findall(marked):
+        if _KEEP_RE.search(sentence):
+            continue
+        start = 0
+        for m in _SAYS_RE.finditer(sentence):
+            said |= _targets(re.sub(r"の\s*$", "を", sentence[start:m.start()]))
+            start = m.end()
+    return [f for i, f in enumerate(files) if i in said]
+
+
 def _targets(before: str) -> set[int]:
     """「消して」の前の部分から、消すと言われているファイルを読む。"""
     marks = list(_MARK_RE.finditer(before))
