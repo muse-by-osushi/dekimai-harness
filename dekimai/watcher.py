@@ -31,6 +31,9 @@
 
 モデルを呼べなかったとき（Ollama が止まっているなど）は、手紙を in/ に残したまま見回りを終える。
 次の見回りでもう一度処理する。タスクは 1 通に 1 件のまま使い回し、兄の答えを待っていたタスクは待ちに戻す。
+手紙の処理の途中で見張りが落ちたときも、手紙は in/ に残っているので、起動し直したら同じタスクで初めからやり直す。
+兄の答えの途中だったなら、もとの頼みと合わせてやり直す。途中まで書いたメモは外してから書き直し、
+積んであった確認と、もう出した兄への質問は、新しく作らずに使う（``_start_over``）。
 
 今の版からの移行: 暫定版の watcher は実機で動いている。この新しい見張りは、
 評価セットで今の版と同等以上の点数が出るまで実機には入れない（README の「今の版からの移行」）。
@@ -60,6 +63,7 @@ from dekimai.context import (
     MEMO_SAVED,
     PAGE_PART,
     SENDER_NOTE,
+    WITHDRAWN,
     ContextBuilder,
     ContextOverflowError,
     ToolNote,
@@ -287,6 +291,8 @@ MEMO_DECLINED = "メモしなくていいとあったので"
 """断られたメモを保存しなかった理由。返事では「（メモには書きませんでした: 「…」はメモしなくていいとあったので）」になる。"""
 WAITING_MODEL = "モデル"
 """モデルを呼べずに止まったタスクの ``waiting_for``。手紙は in/ に残っているので、次の見回りで同じタスクを使う。"""
+WAITING_RETRY = "やり直し"
+"""処理の途中で終わったタスクの ``waiting_for``。モデルのときと同じく、次の見回りで同じタスクを使う。"""
 ERROR_BACKOFF_SECONDS = 30.0
 """モデルを呼べなかった後、次の見回りまで待つ秒数。"""
 
@@ -550,11 +556,12 @@ class Watcher:
         self.traces.append(trace)
         trace.sender_note = signature_mismatch(letter, self.settings.sender_names)
 
-        before: Task | None = None  # モデルを呼べなかったときに戻す、処理を始める前のタスク
+        before: Task | None = None  # 処理しきれなかったときに戻す、処理を始める前のタスク
         resumed = self._waiting_task_for(letter)
         if resumed is not None:
             before, original = resumed
-            task = self.tasks.move(before.id, TaskState.WORKING)
+            # 待っていた質問の番号は、作業中も残す。途中で落ちても、もとの頼みの続きだと分かるように
+            task = self.tasks.move(before.id, TaskState.WORKING, waiting_for=before.waiting_for)
             work_letter = Letter(
                 id=original.id if original else letter.id,
                 sender=original.sender if original else letter.sender,
@@ -567,7 +574,7 @@ class Watcher:
         else:
             if letter.kind in TASK_KINDS:
                 self._send_receipt(letter)
-            before = self._task_waiting_model(letter)
+            before = self._unfinished_task(letter)
             task = before or self.tasks.create(task_title(letter), letter.id)
             task = self.tasks.move(task.id, TaskState.WORKING)
             work_letter = letter
@@ -575,7 +582,13 @@ class Watcher:
         trace.task_id = task.id
 
         try:
-            outcome = self._add_missed_deletes(self._work(work_letter, task, trace), work_letter, task.id, trace)
+            asked = self._start_over(task, work_letter, letter) if before is not None else None
+            if asked is not None:
+                trace.asked_muse = True
+                outcome = self._waiting_for_muse(work_letter, asked.id)
+            else:
+                outcome = self._add_missed_deletes(self._work(work_letter, task, trace), work_letter, task.id, trace)
+            outcome = self._withdraw_leftover(outcome, task.id)
         except CallerError:
             # 手紙は in/ に残り、次の見回りでまた処理する。そのたびにタスクや履歴を増やさない
             if before is None:
@@ -583,6 +596,8 @@ class Watcher:
             else:
                 self.tasks.restore(before)
             raise
+        finally:
+            self.confirm.leftover = []
 
         text, memo = lift_saved(strip_evidence(outcome.text), [r["line"] for r in trace.memo_results if r["saved"]])
         if trace.sender_note:
@@ -592,6 +607,7 @@ class Watcher:
         if outcome.send_reply:
             self._send(reply_target, text, kind="返事", memo=memo)
         self.tasks.move(task.id, outcome.state, waiting_for=outcome.waiting_for)
+        self.tasks.clear_unfinished(task.id)
         self._append_notes(task.id, f"{letter.id} の手紙を処理: {outcome.state.value}")
         self._say(f"{letter.id}: {outcome.state.value}（タスク {task.id}）")
         return trace
@@ -600,17 +616,62 @@ class Watcher:
         """兄への質問の答えなら、待っているタスクともとの手紙を返す。"""
         if not letter.reply_to:
             return None
-        for task in self.tasks.by_state(TaskState.WAITING_MUSE):
-            if task.waiting_for == letter.reply_to:
-                return task, self.mailbox.find_done(task.source_letter)
+        for state in (TaskState.WAITING_MUSE, TaskState.WORKING):
+            for task in self.tasks.by_state(state):
+                if task.waiting_for == letter.reply_to:
+                    if state is TaskState.WORKING:  # この答えの途中で落ちていた。待ちに戻してからやり直す
+                        self._say(f"{letter.id}: 途中で終わっていたので、初めからやり直します（タスク {task.id}）")
+                        task = self.tasks.move(task.id, TaskState.WAITING_MUSE, waiting_for=task.waiting_for)
+                    return task, self.mailbox.find_done(task.source_letter)
         return None
 
-    def _task_waiting_model(self, letter: Letter) -> Task | None:
-        """前の見回りでこの手紙を処理しかけて、モデルを呼べずに止まったタスク。"""
+    def _unfinished_task(self, letter: Letter) -> Task | None:
+        """前にこの手紙を処理しかけて、終わらなかったタスク。
+
+        モデルを呼べずに止まったものと、処理の途中で見張りが落ちて「作業中」や「受付」のまま残ったもの。
+        見張りは 1 つしか動かず、手紙は 1 通ずつ片付けるので、手紙を始めるときの「作業中」は落ちたときの残りになる。
+        """
         for task in self.tasks.by_state(TaskState.STOPPED):
-            if task.waiting_for == WAITING_MODEL and task.source_letter == letter.id:
+            if task.waiting_for in (WAITING_MODEL, WAITING_RETRY) and task.source_letter == letter.id:
                 return task
+        for state in (TaskState.WORKING, TaskState.RECEIVED):
+            for task in self.tasks.by_state(state):
+                if task.source_letter == letter.id and not task.waiting_for:
+                    self._say(f"{letter.id}: 途中で終わっていたので、初めからやり直します（タスク {task.id}）")
+                    return self.tasks.move(task.id, TaskState.STOPPED, waiting_for=WAITING_RETRY)
         return None
+
+    def _start_over(self, task: Task, work_letter: Letter, letter: Letter) -> Letter | None:
+        """途中で終わった処理が残したものを片付けて、初めからやり直せるようにする。
+
+        - メモに書いた行は外す。モデルは毎回同じ言葉で書くとは限らず、残すと同じ話が 2 行になる。
+        - 確認待ちに積んだ操作は、やり直しで同じ操作が来たら使う（``ConfirmQueue.leftover``）。
+        - 兄への質問をもう出していれば、その手紙を返す。もう一度聞かずに、答えを待つ。
+        """
+        lines = self.memory.take_back(self.tasks.unfinished_memo(task.id))
+        self._append_notes(task.id, *(f"やり直すので、途中で書いたメモを外した: {x}" for x in lines))
+        self.tasks.clear_unfinished(task.id)
+        self.confirm.leftover = self.confirm.unfinished(task.id, task.created_at)
+        start = datetime.fromisoformat(task.created_at)
+        answered = letter.reply_to if letter.id != work_letter.id else None  # いま答えが届いた質問
+        asked = [x for x in self.mailbox.sent_letters() if x.kind == "質問" and x.reply_to == work_letter.id
+                 and datetime.fromisoformat(x.created_at) >= start and (answered is None or x.id > answered)]
+        return asked[-1] if asked else None
+
+    def _withdraw_leftover(self, outcome: Outcome, task_id: str) -> Outcome:
+        """やり直しで使わなかった確認を取り下げて、返事で知らせる。残すと、承認しても何も起きない確認になる。"""
+        if not self.confirm.leftover:
+            return outcome
+        note = WITHDRAWN.format(ids=", ".join(r.id for r in self.confirm.leftover))
+        for request in self.confirm.leftover:
+            self.confirm.withdraw(request, note)
+        self._append_notes(task_id, note)
+        return replace(outcome, text=f"{outcome.text}\n{note}")
+
+    @staticmethod
+    def _waiting_for_muse(letter: Letter, question_id: str) -> Outcome:
+        # 兄からの手紙なら、質問の手紙がそのまま返事になる
+        return Outcome(ASKED_MUSE_ANSWER, TaskState.WAITING_MUSE, waiting_for=question_id, send_reply=letter.sender != "muse")
 
     def _work(self, letter: Letter, task: Task, trace: LetterTrace) -> Outcome:
         """作業モードで返事を作る。"""
@@ -748,6 +809,8 @@ class Watcher:
                                    others="\n".join(p.content for p in reply.memo_proposals if p is not proposal))
                 proposal = replace(proposal, content=filled.content)
                 result = self.memory.propose(proposal)
+                if result.line:
+                    self.tasks.note_memo(task.id, result.line)
                 self._tell("memo", saved=result.saved, line=result.line or proposal.content, why=result.message)
                 trace.memo_results.append({"content": proposal.content, "saved": result.saved, "why": result.message,
                                            "line": result.line, "filled": list(filled.added), "lacks": list(filled.missing)})
@@ -774,6 +837,8 @@ class Watcher:
                             filled = fill_memo(call.arguments["content"], call.arguments.get("when"), call.arguments.get("who"), letter.body)
                             call = replace(call, arguments={**call.arguments, "content": filled.content})
                         res = self._run_tool(runner, call, shown, reply.text)
+                        if res.memo_line:
+                            self.tasks.note_memo(task.id, res.memo_line)
                         if res.ok and filled.missing:
                             extras.append(MEMO_LACKS.format(words="".join(f"「{w}」" for w in filled.missing)))
                     trace.tool_calls.append({
@@ -790,9 +855,7 @@ class Watcher:
                 self._append_notes(task.id, *logged)
                 if asked:
                     trace.asked_muse = True
-                    # 兄からの手紙なら、質問の手紙がそのまま返事になる
-                    return Outcome(ASKED_MUSE_ANSWER, TaskState.WAITING_MUSE, waiting_for=asked,
-                                   send_reply=letter.sender != "muse")
+                    return self._waiting_for_muse(letter, asked)
                 if pending:
                     pending += self._ask_more_deletes(built, reply, letter, files, runner, shown, trace, task.id,
                                                       memo_allowed, openai_tools)

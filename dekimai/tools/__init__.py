@@ -53,6 +53,8 @@ class ToolResult:
     """確認待ちに回したときの番号。"""
     sent_letter_id: str | None = None
     """兄に聞く道具が置いた質問の手紙の番号。タスクは兄待ちになる。"""
+    memo_line: str | None = None
+    """メモに書いたときの、書いた行。"""
     total_chars: int | None = None
     """道具が長い結果を切って返したときの、切る前の字数。切っていなければ None。"""
 

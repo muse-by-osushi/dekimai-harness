@@ -68,9 +68,15 @@ class ConfirmQueue:
     def __init__(self, directory: Path, approvers: tuple[str, ...]) -> None:
         self.directory = directory
         self.approvers = approvers
+        self.leftover: list[ConfirmRequest] = []
+        """途中で終わった処理が積んだ確認。手紙をやり直す間だけ入れておき、同じ操作なら新しい番号を作らずに使う。"""
 
     def request(self, tool: str, arguments: dict[str, Any], task_id: str | None, reason: str) -> ConfirmRequest:
-        """確認待ちに積む。"""
+        """確認待ちに積む。やり直しで同じ操作がもう積んであれば（``leftover``）、それを返す。"""
+        for old in self.leftover:
+            if (old.tool, old.arguments, old.task_id) == (tool, arguments, task_id):
+                self.leftover.remove(old)
+                return old
         self.directory.mkdir(parents=True, exist_ok=True)
         existing = [int(p.name.split(".")[0]) for p in self.directory.glob("*.request.json")]
         req = ConfirmRequest(
@@ -115,6 +121,22 @@ class ConfirmQueue:
         ids = sorted((p.name.split(".")[0] for p in self.directory.glob("*.request.json")), key=int)
         return [i for i in ids if (int(i) >= int(first) or self.result(i)) and self.get(i).task_id == task_id]
 
+    def unfinished(self, task_id: str, since: str) -> list[ConfirmRequest]:
+        """そのタスクが積んで、まだ何もしていない確認（番号順）。
+
+        ``since`` はタスクを作った日時。それより前のものは、同じ番号を使った前の仕事の残りなので入れない。
+        """
+        if not self.directory.exists():
+            return []
+        start = datetime.fromisoformat(since)
+        ids = sorted((p.name.split(".")[0] for p in self.directory.glob("*.request.json")), key=int)
+        requests = [self.get(i) for i in ids if self.result(i) is None]
+        return [r for r in requests if r.task_id == task_id and datetime.fromisoformat(r.created_at) >= start]
+
+    def withdraw(self, request: ConfirmRequest, why: str) -> None:
+        """もう要らない確認を取り下げる。後から承認されても実行しない。"""
+        self.save_result(ConfirmResult(request.id, CANCELLED, why, reported=True))
+
     def result(self, request_id: str) -> ConfirmResult | None:
         """答えを受けて何をしたか。まだ何もしていなければ None。"""
         path = self.directory / f"{request_id}.result.json"
@@ -131,4 +153,4 @@ class ConfirmQueue:
         if not self.directory.exists():
             return []
         ids = sorted(p.name.split(".")[0] for p in self.directory.glob("*.request.json"))
-        return [i for i in ids if self.state(i) is ConfirmState.PENDING]
+        return [i for i in ids if self.state(i) is ConfirmState.PENDING and self.result(i) is None]

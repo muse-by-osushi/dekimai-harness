@@ -271,3 +271,18 @@ class MemoryStore:
         new_text = (current.rstrip("\n") + "\n" if current.strip() else "") + line + "\n"
         write_atomic(self.path, new_text)
         return ProposalResult(True, "メモに書きました", line=line, line_id=parse_memo(new_text)[-1].id)
+
+    def take_back(self, lines: list[str]) -> list[str]:
+        """途中で終わった処理が書いた行を外す（やり直しで、言い回しの違う同じメモが 2 行にならないように）。
+
+        書いたときのままの行だけを、1 つにつき 1 行外す。持ち主や兄が直した行や、印を付けた行は残す。外した行を返す。
+        """
+        rows = self.text().split("\n")
+        taken = []
+        for line in lines:
+            if line in rows:
+                del rows[len(rows) - 1 - rows[::-1].index(line)]
+                taken.append(line)
+        if taken:
+            write_atomic(self.path, "\n".join(rows))
+        return taken

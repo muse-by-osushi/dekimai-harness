@@ -4,6 +4,7 @@
 
     tasks/0007/task.json   状態など
     tasks/0007/notes.md    作業メモ（再起動後の引き継ぎ用）
+    tasks/0007/unfinished_memo.json   処理の途中で memo.md に書いた行（やり直すときに外す。終われば消える）
 """
 
 from __future__ import annotations
@@ -47,7 +48,8 @@ class Task:
     created_at: str
     updated_at: str
     waiting_for: str | None = None
-    """兄待ちなら質問の手紙番号、確認待ちなら確認の番号（2 つ以上なら、まだ答えの無い最初の番号）、モデルを呼べずに止まったなら「モデル」。"""
+    """兄待ちなら質問の手紙番号、確認待ちなら確認の番号（2 つ以上なら、まだ答えの無い最初の番号）、モデルを呼べずに止まったなら「モデル」、
+    処理の途中で落ちたなら「やり直し」。兄の答えを処理している間は、作業中でも質問の手紙番号を残す（途中で落ちても続きが分かるように）。"""
     history: list[str] = field(default_factory=list)
 
 
@@ -111,6 +113,23 @@ class TaskTable:
 
     def notes_path(self, task_id: str) -> Path:
         return self.directory / task_id / "notes.md"
+
+    # ---- 処理の途中で書いたメモの控え（task.json に項目を足すと、前の版に戻したときに読めなくなる） ----
+
+    def _unfinished_path(self, task_id: str) -> Path:
+        return self.directory / task_id / "unfinished_memo.json"
+
+    def unfinished_memo(self, task_id: str) -> list[str]:
+        """終わっていない処理で、メモに書いた行。"""
+        path = self._unfinished_path(task_id)
+        return json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+
+    def note_memo(self, task_id: str, line: str) -> None:
+        """メモに書いた行を控える。処理が終わったら ``clear_unfinished`` で消す。"""
+        write_atomic(self._unfinished_path(task_id), json.dumps([*self.unfinished_memo(task_id), line], ensure_ascii=False))
+
+    def clear_unfinished(self, task_id: str) -> None:
+        self._unfinished_path(task_id).unlink(missing_ok=True)
 
     def _save(self, task: Task) -> None:
         data = asdict(task)
