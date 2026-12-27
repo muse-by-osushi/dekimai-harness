@@ -9,6 +9,7 @@ import threading
 import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
@@ -23,7 +24,7 @@ from dekimai.tasks import TaskState
 from tests.test_console_input import Terminal
 
 REPO = Path(__file__).resolve().parent.parent
-QWEN = load_model_config(REPO / "models" / "qwen3.5-4b.toml")
+QWEN = replace(load_model_config(REPO / "models" / "qwen3.5-4b.toml"), console_tools=True)  # 道具を渡した頭の動きを試す
 SMALL = load_model_config(REPO / "models" / "qwen3.5-0.8b.toml")
 TINY = load_model_config(REPO / "models" / "tinyswallow-1.5b.toml")
 DELETE = 'TOOL: {"name": "delete_file", "arguments": {"path": "%s"}}'
@@ -413,7 +414,7 @@ class HeadTest(ConsoleBase):
 
     def test_only_measured_heads_get_tools(self):
         allowed = {m.name for m in self.console().heads() if m.console_tools}
-        self.assertEqual(allowed, {"qwen3.5-4b"})
+        self.assertEqual(allowed, set())  # 12-27 の全問で 100% の頭が無い
 
 
 class CommandTest(ConsoleBase):
@@ -603,6 +604,7 @@ class WholeConsoleTest(unittest.TestCase):
         self.root = Path(self.tmp.name)
         model = self.root / "model.toml"
         text = (REPO / "models" / "qwen3.5-4b.toml").read_text(encoding="utf-8")
+        text = text.replace("console_tools = false", "console_tools = true")  # 道具を渡した頭の動きを試す
         model.write_text(text.replace("http://localhost:11434", self.fake.base), encoding="utf-8")
         t = Terminal(None, ["-m", "dekimai", "--settings", str(self.root / "try" / "settings.toml"), "console",
                             "--model", str(model)])
