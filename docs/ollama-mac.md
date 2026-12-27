@@ -74,6 +74,7 @@ python3 -m dekimai ask --model models/qwen3.5-4b.toml "こんにちは"     # �
 | `打ち切り: thinking` | 思考が出てきた。`reasoning_effort` が効いていない合図。モデル設定で `on_thinking = "discard"` にすると、思考を捨てて答えを待つ |
 | `思考 ○○ 字` | 捨てた思考の字数（discard のとき）。0 が理想 |
 | `打ち切り: repeated_word` など | 長さ・時間・繰り返しの見張りで止めた。暫定版の「Wait」の暴走と同じ止め方 |
+| `打ち切り: wrong_language` | コードを除いた文が 200 字以上あり、英字が 6 割を超えた。日本語で答えるはずの返事が、英語になっている |
 | `出力の上限で切れました` | `max_tokens` に届いた |
 
 ## 5. 文脈の長さと常駐時間（任意）

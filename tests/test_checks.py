@@ -200,6 +200,8 @@ class NotationTest(unittest.TestCase):
         # 暫定版のメモに「之约」が混ざった
         self.assertEqual(check_hanzi("テニス之约")[0].check, "hanzi_check")
         self.assertEqual(check_hanzi("テニスの約束"), [])
+        # 言語の打ち切りでコードを数えなくても、中国語の説明はここで差し戻す
+        self.assertEqual(check_hanzi("```python\nx = 1\n```\n这个函数判断气温。")[0].check, "hanzi_check")
 
 
 if __name__ == "__main__":

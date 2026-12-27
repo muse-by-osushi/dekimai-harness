@@ -214,6 +214,18 @@ class StopGuardInCallerTest(unittest.TestCase):
         self.assertEqual(r.stopped_by, StopReason.REPEATED_WORD)
         self.assertLess(len(r.text), 100)
 
+    def test_code_reply_arrives_whole_and_english_reply_is_cut(self):
+        code = ("関数を書きました。\n\n```python\ndef check_passing_score(score):\n    if score >= 60:\n        return True\n    return False\n\n"
+                "print(check_passing_score(75))\nprint(check_passing_score(40))\nprint(check_passing_score(60))\n```\n\n"
+                "60 点以上かどうかを調べる関数です。75 点は True、40 点は False になります。")
+        english = "".join(f"The answer to question {i} depends on the number of people in the city. " for i in range(10))
+        for text, reason in ((code, None), (english, StopReason.WRONG_LANGUAGE)):
+            events = [chunk(text[i:i + 5]) for i in range(0, len(text), 5)] + [chunk(finish="stop"), "data: [DONE]"]
+            with FakeServer([("stream", events, 0)]) as s:
+                r = call(s, qwen())
+            self.assertEqual(r.stopped_by, reason)
+            self.assertEqual(r.text == text, reason is None)
+
     def test_max_chars_from_tokens(self):
         config = qwen(max_tokens={"madoguchi": 10, "sagyo": 10}, chars_per_token=2.0)  # 20 字まで
         events = [chunk("あいうえお")] * 10 + ["data: [DONE]"]

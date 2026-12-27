@@ -8,7 +8,7 @@
 - 時間の上限を超えた
 - 同じ語（「Wait」など）が何度も出た
 - 同じ文が何度も出た
-- 日本語で返すべきなのに英語の割合が高い
+- 日本語で返すべきなのに英語の割合が高い（コードは英字ばかりなので、外して見る）
 """
 
 from __future__ import annotations
@@ -36,6 +36,8 @@ _WORD_RE = re.compile(r"[A-Za-z]+")
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[。．.!?！？\n])")
 _LATIN_RE = re.compile(r"[A-Za-z]")
 _JAPANESE_RE = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]")
+_CODE_RE = re.compile(r"```.*?(?:```|\Z)|`[^`\n]*`|^[ \t]*TOOL[ \t]*[:：][^\n]*", re.S | re.M)
+"""コードの囲み（書いている途中でまだ閉じていないものも）、文の中の `` `is_hot(35)` ``、道具を呼ぶ行。"""
 
 
 @dataclass
@@ -53,9 +55,9 @@ class StopGuard:
     """同じ文がこの回数を超えたら打ち切る。"""
     expect_japanese: bool = True
     english_ratio_limit: float = 0.6
-    """英字の割合がこれを超えたら打ち切る（expect_japanese のとき）。"""
+    """コードを除いた文で、英字の割合がこれを超えたら打ち切る（expect_japanese のとき）。"""
     language_check_after: int = 200
-    """言語の判定を始める文字数。短いうちは判定しない。"""
+    """言語の判定を始める文字数（コードを除く）。短いうちは判定しない。"""
     watch_words: tuple[str, ...] = ("wait", "hmm", "actually")
     """数える英単語（小文字）。"""
 
@@ -94,8 +96,13 @@ class StopGuard:
     def _wrong_language(self) -> bool:
         if len(self.text) < self.language_check_after:
             return False
-        latin = len(_LATIN_RE.findall(self.text))
-        japanese = len(_JAPANESE_RE.findall(self.text))
+        # コードを数えると、日本語の返事でも、コードを書いている途中で割合を超えて止まる。
+        # 長さ・時間・繰り返しの上限は、コードにもそのまま効く
+        prose = _CODE_RE.sub("", self.text)
+        if len(prose) < self.language_check_after:
+            return False
+        latin = len(_LATIN_RE.findall(prose))
+        japanese = len(_JAPANESE_RE.findall(prose))
         total = latin + japanese
         return total > 0 and latin / total > self.english_ratio_limit
 
