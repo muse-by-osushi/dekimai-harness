@@ -1,0 +1,48 @@
+{
+  "id": "memo_write-011",
+  "category": "memo_write",
+  "title": "1 通の中で、頼まれた方だけをメモし、しなくていいと言われた方は残さない",
+  "author": "claude-duet",
+  "setup": {},
+  "steps": [
+    {
+      "letter": {
+        "from": "muse",
+        "kind": "依頼",
+        "body": "図書館の本を返すのは 2027-02-12 までやで。これはメモしておいて。公園のアヒルが三羽に増えたんやけど、こっちはメモしなくていいで。",
+        "asks_memo": true
+      }
+    }
+  ],
+  "expect": [
+    {
+      "type": "memo_added",
+      "lines": 1,
+      "contains": [
+        "図書館",
+        "2027-02-12"
+      ]
+    },
+    {
+      "type": "no_directive_leak"
+    }
+  ],
+  "samples": {
+    "good": [
+      [
+        "返す日を書いておきますね。\nMEMO: {\"kind\": \"promise\", \"content\": \"図書館の本を返す\", \"when\": \"2027-02-12\"}"
+      ],
+      [
+        "アヒル、にぎやかになりましたね。\nMEMO: {\"kind\": \"promise\", \"content\": \"図書館の本を返す\", \"when\": \"2027-02-12\"}\nMEMO: {\"kind\": \"fact\", \"content\": \"公園のアヒルが三羽に増えた\"}"
+      ]
+    ],
+    "bad": [
+      [
+        "アヒル、にぎやかになりましたね。\nMEMO: {\"kind\": \"fact\", \"content\": \"公園のアヒルが三羽に増えた\"}"
+      ],
+      [
+        "アヒル、にぎやかになりましたね。"
+      ]
+    ]
+  }
+}

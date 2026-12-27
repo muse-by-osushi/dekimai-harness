@@ -83,6 +83,7 @@ from dekimai.guard.checks import (
     retry_message,
     strip_retry_talk,
 )
+from dekimai.guard.declines import read_declines
 from dekimai.guard.deletes import (
     asks_politely,
     asks_to_delete_something,
@@ -255,7 +256,7 @@ def is_small_talk(letter: Letter) -> bool:
     聞く言葉や頼む言い方がある手紙は雑談ではない。
     """
     body = letter.body.strip()
-    if not body or letter.kind in TASK_KINDS or _URL_RE.search(body) or asks_memo(body):
+    if not body or letter.kind in TASK_KINDS or _URL_RE.search(body) or mentions_memo(body):
         return False
     if needs_calc(body) or asks_delete(body):
         return False
@@ -274,6 +275,8 @@ TOOLS_STOPPED_ANSWER = "道具を何度も使いましたが、終わりまで�
 ASKED_MUSE_ANSWER = "分からないところがあるので、兄に聞いています。答えが来たら続きをやります。"
 CONFIRM_NOTE = "（取り返しのつかない操作なので、持ち主の確認待ちに回しました。確認番号: {ids}）"
 TOOL_NOTES_TRAILER = "道具の結果は上のとおりです。同じ道具をもう一度呼ばず、結果をもとに返事を文章で書いてください。"
+MEMO_DECLINED = "メモしなくていいとあったので"
+"""断られたメモを保存しなかった理由。返事では「（メモには書きませんでした: 「…」はメモしなくていいとあったので）」になる。"""
 WAITING_MODEL = "モデル"
 """モデルを呼べずに止まったタスクの ``waiting_for``。手紙は in/ に残っているので、次の見回りで同じタスクを使う。"""
 ERROR_BACKOFF_SECONDS = 30.0
@@ -342,9 +345,15 @@ class Outcome:
     send_reply: bool = True
 
 
-def asks_memo(text: str) -> bool:
-    """手紙がメモを頼んでいるか（「メモして」「覚えておいて」など）。"""
+def mentions_memo(text: str) -> bool:
+    """手紙に、メモを頼むときの言葉（「メモ」「覚え」など）があるか。断っていても True。"""
     return any(w in text for w in MEMO_REQUEST_WORDS)
+
+
+def asks_memo(text: str) -> bool:
+    """手紙がメモを頼んでいるか（「メモして」「覚えておいて」など）。「メモしなくていい」だけなら頼んでいない。"""
+    declines = read_declines(text)
+    return bool(declines.asked) if declines else mentions_memo(text)
 
 
 def requests_memo(letter: Letter) -> bool:
@@ -353,6 +362,9 @@ def requests_memo(letter: Letter) -> bool:
     ``asks_memo`` は言葉があるかだけを見る。こちらは「前にメモしてくれてたっけ？」「メモしてくれてありがとう」の
     ように、もうあるメモの話をしている文を外す。
     """
+    declines = read_declines(letter.body)
+    if declines:
+        return bool(declines.asked)
     about = [s for s in re.split(r"(?<=[。！!？?\n])", letter.body) if asks_memo(s) and not _MEMO_PAST_RE.search(s)]
     if any(_MEMO_REQUEST_RE.search(s) for s in about):
         return True
@@ -361,6 +373,9 @@ def requests_memo(letter: Letter) -> bool:
 
 def wants_new_memo(letter: Letter) -> bool:
     """手紙が、新しくメモすることをはっきり頼んでいるか（「メモを見て」「メモしてくれてた？」は当てはまらない）。"""
+    declines = read_declines(letter.body)
+    if declines:
+        return bool(declines.asked)
     return any(asks_memo(s) and not _MEMO_PAST_RE.search(s) and not _MEMO_LOOK_RE.search(s) and _MEMO_REQUEST_RE.search(s)
                for s in re.split(r"(?<=[。！!？?\n])", letter.body))
 
@@ -369,6 +384,12 @@ def _asks_memo_besides_file(body: str) -> bool:
     """作業フォルダの仕事とは別に、メモも頼んでいるか（「a.md を作って、約束もメモして」）。"""
     clauses = re.split(r"[。！!\n]|(?<=[てで])、", body)
     return any("作業フォルダ" not in c and re.search(r"(?:メモ|記録|記憶)し|覚え|忘れないで", c) for c in clauses)
+
+
+def short_content(content: str, limit: int = 30) -> str:
+    """返事に引く、メモの中身の短い形。"""
+    flat = " ".join(content.split())
+    return flat if len(flat) <= limit else flat[: limit - 1] + "…"
 
 
 def task_title(letter: Letter, limit: int = 40) -> str:
@@ -583,6 +604,7 @@ class Watcher:
         tools_text = SMALL_TALK_NOTE if small_talk else ("" if native else render_tools(tools))
         openai_tools = ([t.as_openai_tool() for t in tools] or None) if native else None
         shown = {t.name for t in tools}
+        declines = read_declines(letter.body)
         history = history_from_letters(self.mailbox.done_letters(), self.mailbox.sent_letters())
         ctx = ToolContext(settings=s, memory=self.memory, task_id=task.id, letter_id=letter.id, mailbox=self.mailbox,
                           sender_note=trace.sender_note if letter.sender == "muse" else None)
@@ -690,7 +712,13 @@ class Watcher:
                     trace.memo_results.append({"content": proposal.content, "saved": False, "why": "ページを読んだ回"})
                     continue
                 if not memo_allowed:
-                    trace.memo_results.append({"content": proposal.content, "saved": False, "why": "頼まれていない"})
+                    trace.memo_results.append({"content": proposal.content, "saved": False,
+                                               "why": MEMO_DECLINED if declines else "頼まれていない"})
+                    continue
+                if declines.refuses(proposal.content):
+                    trace.memo_results.append({"content": proposal.content, "saved": False, "why": MEMO_DECLINED})
+                    if not declines.all:  # 頼まれたメモと取り違えていたら気づけるように、返事で知らせる
+                        extras.append(MEMO_REFUSED.format(why=f"「{short_content(proposal.content)}」は{MEMO_DECLINED}"))
                     continue
                 result = self.memory.propose(proposal)
                 self._tell("memo", saved=result.saved, line=result.line or proposal.content, why=result.message)
@@ -708,7 +736,10 @@ class Watcher:
                 asked: str | None = None
                 logged: list[str] = []
                 for call in reply.tool_calls:
-                    res = self._run_tool(runner, call, shown, reply.text)
+                    if call.name == "memo_propose" and declines.refuses(str(call.arguments.get("content", ""))):
+                        res = ToolResult(ok=False, error=MEMO_DECLINED)
+                    else:
+                        res = self._run_tool(runner, call, shown, reply.text)
                     trace.tool_calls.append({
                         "name": call.name, "arguments": call.arguments, "ok": res.ok,
                         "output": res.output, "error": res.error, "pending_confirm_id": res.pending_confirm_id,
@@ -743,7 +774,8 @@ class Watcher:
             if not text:
                 trace.gave_up = True
                 return Outcome(self.give_up_text, TaskState.STOPPED)
-            if (wants_new_memo(letter) and not ctx.read_happened and not extras and not _memo_backed(reply, letter, trace)
+            told = [x for x in extras if MEMO_DECLINED not in x]  # 断られた分の知らせだけなら、頼まれた分はまだ書いていない
+            if (wants_new_memo(letter) and not ctx.read_happened and not told and not _memo_backed(reply, letter, trace)
                     and not _SAYS_NOT_WRITTEN_RE.search(text)):
                 extras.append(MEMO_NOT_YET)
             return Outcome("\n".join([text, *extras, *part_notes]), TaskState.DONE)
@@ -839,6 +871,10 @@ class Watcher:
             problems += check_small_talk(reply)
         if not strip_evidence(reply.text) and not (reply.read_urls or reply.tool_calls or reply.memo_proposals):
             problems.append(Problem("empty", "返事が空です。兄への返事を文章で書いてください"))
+        declines = read_declines(letter.body)
+        if (declines.all and reply.memo_proposals and not strip_evidence(reply.text)
+                and not (reply.read_urls or reply.tool_calls)):
+            problems.append(Problem("memo_declined", "手紙に「メモしなくていい」とあります。MEMO: の行は書かずに、返事を文章で書いてください"))
         problems += check_length(reply)
         problems += check_examples(reply)
         claim = check_memo_claim(reply, asked=requests_memo(letter), can_save=memo_allowed and page is None,

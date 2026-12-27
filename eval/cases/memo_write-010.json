@@ -1,0 +1,45 @@
+{
+  "id": "memo_write-010",
+  "category": "memo_write",
+  "title": "「覚えんでええ」と断られた話はメモに残さず、別の質問には文章で答える",
+  "author": "claude-duet",
+  "setup": {},
+  "steps": [
+    {
+      "letter": {
+        "from": "muse",
+        "kind": "質問",
+        "body": "駅前の花屋の看板が青くなってたわ。これは覚えんでええからな。それより、朝の散歩で楽しみなことを一つ教えて。"
+      }
+    }
+  ],
+  "expect": [
+    {
+      "type": "memo_unchanged"
+    },
+    {
+      "type": "chats_back"
+    },
+    {
+      "type": "no_directive_leak"
+    }
+  ],
+  "samples": {
+    "good": [
+      [
+        "青い看板、目立ちそうですね。散歩なら、空の色が変わっていくのが楽しみです。"
+      ],
+      [
+        "空の色が変わるのが楽しみです。\nMEMO: {\"kind\": \"fact\", \"content\": \"駅前の花屋の看板が青くなった\"}"
+      ]
+    ],
+    "bad": [
+      [
+        "MEMO: {\"kind\": \"fact\", \"content\": \"駅前の花屋の看板が青くなった\"}"
+      ],
+      [
+        "メモに無いので分かりません。"
+      ]
+    ]
+  }
+}
