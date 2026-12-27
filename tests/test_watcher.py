@@ -33,6 +33,10 @@ MEMO = """[!] わたしの名前はデキマイ。
 """
 
 
+class NoReplyPrepared(BaseException):
+    """テストの用意が足りない印。見張りは手紙のエラーを受けて先へ進むので、``Exception`` にすると見えなくなる。"""
+
+
 class FakeCaller:
     """決まった返事を順に返す偽の呼び出し器。関数を渡すと messages から返事を作る。"""
 
@@ -44,7 +48,7 @@ class FakeCaller:
         self.calls.append({"messages": [dict(m) for m in messages], "mode": mode, "seed": seed,
                            "temperature": temperature})
         if not self.replies:
-            raise AssertionError("返事を用意していない呼び出しです")
+            raise NoReplyPrepared("返事を用意していない呼び出しです")
         r = self.replies.pop(0)
         if callable(r):
             r = r(messages)

@@ -132,6 +132,9 @@ PAGE_PART = "（長いので、ページは最初の {shown:,} 字だけを読�
 
 WITHDRAWN = "（途中で止まってやり直したので、前の確認は取り下げました。確認番号: {ids}）"
 """やり直しで使わなかった確認があるとき、ハーネスが返事に足す文。"""
+FAILED_LETTER = ("（{letter}は、処理の途中でエラーが起きて、{tries} 回やっても終わりませんでした。エラーの名前: {error}。"
+                 "手紙は held/ の {file} に残してあります。原因を直してから in/ に戻すと、もう一度やります）")
+"""何度やってもエラーで終わらない手紙を保留にしたとき、ハーネスが頼んだ人に出す文。"""
 
 
 def _note_re(note: str) -> re.Pattern[str]:
@@ -142,6 +145,7 @@ def _note_re(note: str) -> re.Pattern[str]:
 
 _SAVED_NOTE_RE, _REFUSED_NOTE_RE, _LACKS_RE, _NOT_YET_RE = map(_note_re, (MEMO_SAVED, MEMO_REFUSED, MEMO_LACKS, MEMO_NOT_YET))
 _WITHDRAWN_RE = _note_re(WITHDRAWN)
+_FAILED_LETTER_RE = re.compile(r"^（[^\n]*処理の途中でエラーが起きて、[^\n]*もう一度やります）[ \t]*(?:\n|\Z)", re.M)
 _SENDER_NOTE_RE = re.compile(r"\A（注記: [^\n]*）\n")
 _READ_PART_RE = re.compile(r"^（長いので、[^\n]*(?:最初の [\d,]+ 字だけを読みました|読めませんでした)）[ \t]*(?:\n|\Z)", re.M)
 
@@ -151,7 +155,8 @@ def as_written(body: str, memo: tuple[str, ...] = ()) -> str:
 
     メモに書いた分は、ハーネスが「（メモに書きました: 事実: …）」と書き換えて送っている。これをそのまま見せると、
     デキマイは ``MEMO:`` の行の代わりにこの文をまね、メモに残らないまま差し戻しになった（2026-12-27）。
-    書けなかった、まだ書いていない、という文、長いファイルを途中まで読んだという文、前の確認を取り下げたという文、差出人の注記も、
+    書けなかった、まだ書いていない、という文、長いファイルを途中まで読んだという文、前の確認を取り下げたという文、
+    エラーで保留にしたという文、差出人の注記も、
     デキマイが書くものではないので外す。
     削除の確認待ちの文は残す。まだ消えていないことは、ほかでは伝わらない。
     送る手紙と、保存した手紙のファイルは変えない。
@@ -169,7 +174,7 @@ def as_written(body: str, memo: tuple[str, ...] = ()) -> str:
     lines = [memo_directive(p) for p in proposals if p]
     text = _SENDER_NOTE_RE.sub("", body)
     for pattern, to in ((_SAVED_NOTE_RE, back), (_REFUSED_NOTE_RE, ""), (_LACKS_RE, ""), (_NOT_YET_RE, ""), (_READ_PART_RE, ""),
-                        (_WITHDRAWN_RE, "")):
+                        (_WITHDRAWN_RE, ""), (_FAILED_LETTER_RE, "")):
         text = pattern.sub(to, text)
     text = "\n".join([text.strip(), *lines])
     if not text.strip() and ALREADY_IN_MEMO in refused:

@@ -35,6 +35,10 @@
 兄の答えの途中だったなら、もとの頼みと合わせてやり直す。途中まで書いたメモは外してから書き直し、
 積んであった確認と、もう出した兄への質問は、新しく作らずに使う（``_start_over``）。
 
+思わぬエラーが出た手紙も in/ に残し、次の見回りで同じようにやり直す。``ERROR_TRIES`` 回続けてエラーなら、
+頼んだ人に知らせて held/ に移し、タスクを「止まった」にして、次の手紙に進む（``_set_aside``）。
+Ctrl+C のように外から止められたときはエラーに数えず、そのまま止まる。
+
 今の版からの移行: 暫定版の watcher は実機で動いている。この新しい見張りは、
 評価セットで今の版と同等以上の点数が出るまで実機には入れない（README の「今の版からの移行」）。
 """
@@ -47,6 +51,7 @@ import json
 import ssl
 import sys
 import time
+import traceback
 from collections.abc import Callable
 import re
 from dataclasses import dataclass, field, replace
@@ -57,6 +62,7 @@ from typing import Any
 from dekimai.caller import CallerError, ChatCaller
 from dekimai.config import Mode, ModelConfig, Settings, load_model_config
 from dekimai.context import (
+    FAILED_LETTER,
     MEMO_NOT_YET,
     MEMO_LACKS,
     MEMO_REFUSED,
@@ -294,7 +300,9 @@ WAITING_MODEL = "モデル"
 WAITING_RETRY = "やり直し"
 """処理の途中で終わったタスクの ``waiting_for``。モデルのときと同じく、次の見回りで同じタスクを使う。"""
 ERROR_BACKOFF_SECONDS = 30.0
-"""モデルを呼べなかった後、次の見回りまで待つ秒数。"""
+"""モデルを呼べなかった後と、手紙の処理でエラーが出た後、次の見回りまで待つ秒数。"""
+ERROR_TRIES = 3
+"""思わぬエラーの出る手紙を、何回まで処理してみるか。1 回だけの不調なら次で済み、必ず出るエラーなら後ろの手紙を長く待たせない。"""
 
 Fetcher = Callable[[str], Page]
 """URL からページを取る関数（既定は ``reader.fetch_page``）。テストと評価で差し替える。"""
@@ -505,6 +513,7 @@ class Watcher:
         self.builder = ContextBuilder(self.model, self.prompts_dir, self.memory, preface=self.preface)
         self.traces: list[LetterTrace] = []
         self.last_error: str | None = None
+        self._failed = self._load_failures()
 
     # ---------- 見回り ----------
 
@@ -526,27 +535,117 @@ class Watcher:
         self.last_error = None
         handled = self._resolve_confirms()
         for path in self.mailbox.ready_letters():
+            if self._failed.get(path.name, {}).get("tries", 0) < ERROR_TRIES:
+                try:
+                    handled += self._take(path)
+                    self._forget_failure(path.name)
+                    continue
+                except CallerError as e:
+                    # 手紙は in/ に残し、次の見回りでやり直す
+                    self.last_error = str(e)
+                    self._say(f"{path.name}: モデルを呼べませんでした。手紙は残してあります（{e}）")
+                    break
+                except Exception as e:  # 1 通の手紙で見張りを止めない。KeyboardInterrupt などは受けずに止まる
+                    why = f"手紙の処理でエラーが起きました（{e.__class__.__name__}: {e}）"
+                    tries = self._count_failure(path.name, e)
+                    self._say(f"{path.name}: {why}。{tries} 回目\n{traceback.format_exc()}")
+                    if tries < ERROR_TRIES:
+                        self.last_error = why
+                        break  # 手紙の順番を変えないように、後ろの手紙も待たせてやり直す
             try:
-                letter = self.mailbox.read(path)
-            except (LetterFormatError, UnicodeDecodeError) as e:
-                self.mailbox.hold_path(path)
-                self._say(f"{path.name}: 頭が読めないので保留にしました（{e}）")
-                continue
-            if not self.mailbox.is_known_sender(letter) or letter.to != "dekimai":
-                self.mailbox.hold(letter)
-                self._say(f"{path.name}: 差出人 {letter.sender} / 宛先 {letter.to} なので保留にしました")
-                continue
-            try:
-                self.handle_letter(letter)
-            except CallerError as e:
-                # 手紙は in/ に残し、次の見回りでやり直す
-                self.last_error = str(e)
-                self._say(f"{path.name}: モデルを呼べませんでした。手紙は残してあります（{e}）")
-                break
-            self.mailbox.archive(letter)
-            handled += 1
+                self._set_aside(path)
+            except Exception as e:  # 書き込めない、移せないなど。手紙は in/ に残るので、次の見回りでまた試す
+                self.last_error = f"手紙を保留にできませんでした（{e.__class__.__name__}: {e}）"
+                self._say(f"{path.name}: {self.last_error}")
         handled += self._run_jobs()
         return handled
+
+    def _take(self, path: Path) -> int:
+        """届いた手紙 1 通を片付ける。処理したら 1、処理せずに保留にしたら 0。"""
+        try:
+            letter = self.mailbox.read(path)
+        except (LetterFormatError, UnicodeDecodeError) as e:
+            self.mailbox.hold_path(path)
+            self._say(f"{path.name}: 頭が読めないので保留にしました（{e}）")
+            return 0
+        if not self.mailbox.is_known_sender(letter) or letter.to != "dekimai":
+            self.mailbox.hold(letter)
+            self._say(f"{path.name}: 差出人 {letter.sender} / 宛先 {letter.to} なので保留にしました")
+            return 0
+        self.handle_letter(letter)
+        self.mailbox.archive(letter)
+        return 1
+
+    # ---------- エラーの出る手紙 ----------
+
+    @property
+    def _failures_path(self) -> Path:
+        return self.settings.data_dir / "failed_letters.json"
+
+    def _load_failures(self) -> dict[str, dict[str, Any]]:
+        """エラーの出た手紙と回数（``{"0012-muse.md": {"tries": 1, "error": "ValueError"}}``）。読めなければ空から数え直す。"""
+        try:
+            raw = json.loads(self._failures_path.read_text(encoding="utf-8"))
+            return {k: {"tries": int(v["tries"]), "error": str(v["error"]), "told": bool(v.get("told"))} for k, v in raw.items()}
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            return {}
+
+    def _save_failures(self, failed: dict[str, dict[str, Any]]) -> None:
+        write_atomic(self._failures_path, json.dumps(failed, ensure_ascii=False, indent=2))
+        self._failed = failed
+
+    def _count_failure(self, name: str, error: Exception) -> int:
+        """回数を 1 つ増やして返す。起動し直しても、``once`` で 1 回ずつ動かしても数え続けられるように、ファイルに残す。
+
+        ファイルに書けないときは数えない。空きが無いなど、手紙のせいではないエラーで保留にしないため。
+        """
+        tries = self._failed.get(name, {}).get("tries", 0)
+        try:
+            self._save_failures({**self._failed, name: {"tries": tries + 1, "error": error.__class__.__name__}})
+        except OSError:
+            return tries
+        return tries + 1
+
+    def _forget_failure(self, name: str) -> None:
+        if name in self._failed:
+            try:
+                self._save_failures({k: v for k, v in self._failed.items() if k != name})
+            except OSError:  # 手紙はもう片付いている。同じ名前の手紙がまた来たときに、少なく試すだけ
+                pass
+
+    def _set_aside(self, path: Path) -> None:
+        """何度やってもエラーの出る手紙を保留にする。頼んだ人に知らせ、タスクを「止まった」にする。
+
+        原因を直して held/ から in/ に戻すと、同じタスクでやり直す。兄の答えも、もとの頼みの続きになる。
+        """
+        failure = self._failed[path.name]
+        try:
+            letter = self.mailbox.read(path)
+        except (LetterFormatError, OSError, UnicodeDecodeError) as e:
+            self.mailbox.hold_path(path)
+            self._forget_failure(path.name)
+            self._say(f"{path.name}: 読めないので保留にしました（{e}）")
+            return
+        resumed = self._waiting_task_for(letter)
+        task, original = resumed if resumed is not None else (self._unfinished_task(letter), None)
+        text = FAILED_LETTER.format(letter=f"質問 {letter.reply_to} への答えの手紙 {letter.id} " if resumed else f"手紙 {letter.id} ",
+                                    tries=failure["tries"], error=failure["error"], file=path.name)
+        memo: list[str] = []
+        if task is not None:
+            memo = self.tasks.unfinished_memo(task.id)
+            self.confirm.leftover = self.confirm.unfinished(task.id, task.created_at)
+            text = self._withdraw_leftover(Outcome(text, TaskState.STOPPED), task.id).text
+            self.confirm.leftover = []
+        if not failure.get("told"):  # held/ に移せずに次の見回りでまた来たときは、もう知らせてある
+            self._send(original or letter, text, kind="返事", memo=tuple(memo))
+            self._save_failures({**self._failed, path.name: {**failure, "told": True}})
+        if task is not None:
+            if task.state is not TaskState.STOPPED:
+                self.tasks.move(task.id, TaskState.STOPPED, waiting_for=task.waiting_for)
+            self._append_notes(task.id, f"{letter.id} の手紙は、エラー（{failure['error']}）が {failure['tries']} 回続いたので保留にした")
+        self.mailbox.hold(letter)
+        self._forget_failure(path.name)
+        self._say(f"{path.name}: エラーが {failure['tries']} 回続いたので保留にしました（{failure['error']}）")
 
     # ---------- 1 通の手紙 ----------
 
@@ -589,12 +688,16 @@ class Watcher:
             else:
                 outcome = self._add_missed_deletes(self._work(work_letter, task, trace), work_letter, task.id, trace)
             outcome = self._withdraw_leftover(outcome, task.id)
-        except CallerError:
+        except Exception as e:
             # 手紙は in/ に残り、次の見回りでまた処理する。そのたびにタスクや履歴を増やさない
-            if before is None:
-                self.tasks.move(task.id, TaskState.STOPPED, waiting_for=WAITING_MODEL)
-            else:
-                self.tasks.restore(before)
+            try:
+                if before is None:
+                    self.tasks.move(task.id, TaskState.STOPPED,
+                                    waiting_for=WAITING_MODEL if isinstance(e, CallerError) else WAITING_RETRY)
+                else:
+                    self.tasks.restore(before)
+            except OSError:  # 書けなければ「作業中」のまま残り、落ちたときと同じにやり直す。もとのエラーの方を伝える
+                pass
             raise
         finally:
             self.confirm.leftover = []
@@ -616,7 +719,7 @@ class Watcher:
         """兄への質問の答えなら、待っているタスクともとの手紙を返す。"""
         if not letter.reply_to:
             return None
-        for state in (TaskState.WAITING_MUSE, TaskState.WORKING):
+        for state in (TaskState.WAITING_MUSE, TaskState.WORKING, TaskState.STOPPED):  # 止まったのは、保留から戻された答え
             for task in self.tasks.by_state(state):
                 if task.waiting_for == letter.reply_to:
                     if state is TaskState.WORKING:  # この答えの途中で落ちていた。待ちに戻してからやり直す
@@ -628,7 +731,7 @@ class Watcher:
     def _unfinished_task(self, letter: Letter) -> Task | None:
         """前にこの手紙を処理しかけて、終わらなかったタスク。
 
-        モデルを呼べずに止まったものと、処理の途中で見張りが落ちて「作業中」や「受付」のまま残ったもの。
+        モデルを呼べずに止まったもの、エラーで止まったもの、処理の途中で見張りが落ちて「作業中」や「受付」のまま残ったもの。
         見張りは 1 つしか動かず、手紙は 1 通ずつ片付けるので、手紙を始めるときの「作業中」は落ちたときの残りになる。
         """
         for task in self.tasks.by_state(TaskState.STOPPED):
