@@ -934,6 +934,14 @@ class TwoConfirmsTest(WatcherTestBase):
                     self.assertIn("何も変わっていません", w.caller.calls[2]["messages"][-1]["content"])
                     self.assertTrue(self.a.exists())
 
+    def test_a_broken_character_in_a_file_name_does_not_stop_the_watcher(self):
+        for bad in (r"a\u0000.md", r"\ud83d.md"):
+            with self.subTest(bad=bad):
+                w = self.redo(self.READ_A.replace("a.md", bad), self.DELETE_A.replace("a.md", bad), self.DELETE_A,
+                              body="作業フォルダの a.md を消して。")
+                self.assertIn("0001", w.confirm.pending())
+                self.assertTrue(self.a.exists())
+
     def test_saying_delete_twice_counts_as_calling_it(self):
         w = self.redo(self.READ_A, "a.md を削除します。", "承認が得られたら、a.md を消します。", body=self.VAGUE[0])
         self.assertEqual(w.confirm.pending(), ["0001"])

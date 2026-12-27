@@ -1,6 +1,6 @@
 import unittest
 
-from dekimai.guard.repair import repair_json
+from dekimai.guard.repair import RepairingLoader, repair_json
 
 
 class RepairTest(unittest.TestCase):
@@ -29,6 +29,10 @@ class RepairTest(unittest.TestCase):
         r = repair_json("まったく JSON ではない", ["fullwidth_quotes", "trailing_comma"])
         self.assertIsNone(r.parsed)
         self.assertIsNotNone(r.error)
+
+    def test_unwritable_characters_are_replaced(self):
+        got = RepairingLoader([])(r'{"name": "x", "arguments": {"path": "a\u0000.md", "list": ["\ud83d", "\ud83d\ude00"]}}')
+        self.assertEqual(got["arguments"], {"path": "a\ufffd.md", "list": ["\ufffd", "\U0001f600"]})  # 絵文字はそのまま
 
 
 if __name__ == "__main__":

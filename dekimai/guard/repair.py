@@ -219,7 +219,22 @@ class RepairingLoader:
         self.applied.extend(result.applied)
         if result.parsed is None:
             raise ValueError(result.error)
-        return result.parsed
+        return _readable(result.parsed)
+
+
+_UNWRITABLE_RE = re.compile("[\x00\ud800-\udfff]")
+"""JSON では書けるが、ファイルの名前にも UTF-8 の文にもできない字（``\\u0000`` と、絵文字の片割れ）。"""
+
+
+def _readable(value: Any) -> Any:
+    """書けない字を「\ufffd」に替える。残すと、記録やファイルを探すところで見張りごと止まる。"""
+    if isinstance(value, str):
+        return _UNWRITABLE_RE.sub("\ufffd", value)
+    if isinstance(value, dict):
+        return {_readable(k): _readable(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_readable(v) for v in value]
+    return value
 
 
 # ---------- 関数風の道具の書き方（calc(expression="...")）を TOOL の行に直す ----------
