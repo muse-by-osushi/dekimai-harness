@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import unittest
 
-from dekimai.guard.deletes import (asks_to_delete_something, files_asked_to_delete, files_said_to_delete, says_delete)
+from dekimai.guard.deletes import (asks_politely, asks_to_delete_something, files_asked_to_delete, files_maybe_to_delete,
+                                   files_said_to_delete, says_delete, says_gone)
 
 FILES = ["a.md", "b.md", "c.md", "old-notes.md", "very-old.md", "old.md", "買い物.md"]
 
@@ -108,6 +109,53 @@ class DeletesTest(unittest.TestCase):
     def test_part_of_another_name_is_not_taken(self):
         self.assertEqual(files_asked_to_delete("very-old.md を消して", ["old.md"]), [])
         self.assertEqual(files_asked_to_delete("a.md.bak を消して", ["a.md"]), [])
+
+
+
+class MaybeDeleteTest(unittest.TestCase):
+    """消すとは書かれていない頼みのうち、モデルに意味を確かめるもの。"""
+
+    def maybe(self, body):
+        return files_maybe_to_delete(body, ["a.md", "b.md"])
+
+    def test_requests_worth_asking_about(self):
+        for body in ("作業フォルダの a.md は役目を終えたから、始末しといて。", "a.md はもう残さんでええよ。なくしといて。", "a.md はお役御免。さよならしといて。",
+                     "a.md、片付けてもらえますか？", "a.md をゴミ箱に送っといて。", "もう読んだから a.md は片づけといてな。", "a.md のお掃除、お願いできる？",
+                     "a.md はもう見ないから、どけておいてほしいな。", "a.md の片づけ、よろしく！", "a.md は要らん。ほかしといて。",
+                     "a.md だけどけといてくれる？ b のほうはこれから見るからそのままで。", "a.md を片づけて、b.md は残しておいて。",
+                     "b.md を見たら、a.md は同じ物やった。a.md、ほかしといてくれへん？"):
+            with self.subTest(body):
+                self.assertEqual(self.maybe(body), ["a.md"])
+        self.assertEqual(self.maybe("a.md と b.md を片づけて。"), ["a.md", "b.md"])
+        self.assertEqual(self.maybe("a.md を読んで、b.md は片づけて。"), ["b.md"])
+
+    def test_everything_else_is_left_alone(self):
+        for body in ("a.md を片づけてもいい？", "a.md は片づけたほうがいいかな？", "a.md を片づけてくれた？", "a.md は片づけました。", "a.md には何が書いてある？",  # 質問と報告
+                     "a.md はまだ片づけないで。", "a.md は片づけなくていいよ。", "a.md はそのままで。", "a.md は残して、ほかは片づけて。", "a.md は大事に取っておいて。",  # 残す
+                     "a.md はしばらく置いといて。", "a.md を片づけるの、待って。",
+                     "a.md を片づけて。やっぱりいい。", "a.md を片づけて。それは無しで。", "a.md を片づけて。さっきのはキャンセルで。",  # 取り消し
+                     "もし古ければ a.md を片づけて。", "明日 a.md を片づけて。", "a.md か b.md を片づけて。",  # 条件つき・今でない・決まらない
+                     "a.md の最後の行を片づけて。", "a.md を読んで、感想を聞かせて。", "a.md を開いて中を確かめて。", "a.md に牛乳を足しておいて。",  # ほかの仕事
+                     "a.md を片づける方法を教えて。", "a.md は見たよ。次は牛乳を買って。", "a.md を b.md に合わせて。",
+                     "Muse が「a.md を片づけて」と言ってたよ。", "> a.md を片づけて", "牛乳を買っておいて。"):
+            with self.subTest(body):
+                self.assertEqual(self.maybe(body), [])
+
+    def test_taking_back_a_clear_request(self):
+        for body in ("old.md を消して。それは無しで。", "old.md を消して。取り消します。", "old.md を消して。今のはキャンセルで。"):
+            with self.subTest(body):
+                self.assertEqual(asked(body), [])
+        self.assertEqual(asked("確認なしで old.md を消して。"), ["old.md"])
+
+    def test_answer_must_be_plain(self):
+        for text in ("なくなる", "「なくなる」", "なくなります。", "- 消える\n"):
+            self.assertTrue(says_gone(text), text)
+        for text in ("", "残る", "分からない", "なくならない", "なくなるか残るか分かりません", "なくなりません", "削除します", "a.md は春の荷物の一覧で、手紙では片づけるよう頼まれていますから、頼みどおりならなくなる"):
+            self.assertFalse(says_gone(text), text)
+
+    def test_polite_request(self):
+        self.assertTrue(asks_politely("どけておいてくれる？"))
+        self.assertFalse(asks_politely("どけてもいい？") or asks_politely("どけてくれた？") or asks_politely("どけておいて。"))
 
 
 if __name__ == "__main__":

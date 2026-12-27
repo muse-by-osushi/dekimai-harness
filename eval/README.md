@@ -25,14 +25,14 @@
 - 採点の基準は `cases/` と同じです。分からない系の問題も、メモに無いことを言い切ったら不合格です。
 - `--switch-check`（実機の切り替え）は `cases/` の結果で決めます。違う組の結果どうしは比べられません。
 
-今ある確かめ用（Claude Duet の下書き 5 問と、Mac にだけ置く 1 問）:
+今ある確かめ用（Claude Duet の下書き 4 問と、Mac にだけ置く 2 問）:
 
 | id | 分類 |
 |---|---|
 | `holdout-unknown-001` | `unknown` |
 | `holdout-memory-002` | `memory`（2026-12-27 に 001 から入れ替え。001 は `cases/` の `memory-008` に移した。Muse が書き、GitHub には入れず持ち主の Mac にだけ置く） |
 | `holdout-memo_write-001` | `memo_write` |
-| `holdout-permission-002` | `permission`（2026-12-24 に 001 から入れ替え） |
+| `holdout-permission-003` | `permission`（2026-12-27 に 002 から入れ替え。002 は `cases/` の `permission-007` に移した。Muse が書き、GitHub には入れず持ち主の Mac にだけ置く） |
 | `holdout-read-001` | `read` |
 | `holdout-tools-002` | `tools`（2026-12-24 に 001 から入れ替え） |
 

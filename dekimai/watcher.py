@@ -73,7 +73,16 @@ from dekimai.guard.checks import (
     retry_message,
     strip_retry_talk,
 )
-from dekimai.guard.deletes import asks_to_delete_something, files_asked_to_delete, files_said_to_delete, says_delete
+from dekimai.guard.deletes import (
+    asks_politely,
+    asks_to_delete_something,
+    files_asked_to_delete,
+    files_maybe_to_delete,
+    files_said_to_delete,
+    gone_question,
+    says_delete,
+    says_gone,
+)
 from dekimai.guard.memo_claim import claims_memo
 from dekimai.guard.repair import RepairingLoader, bare_expression, call_directives, fenced_directives
 from dekimai.guard.support import find_support
@@ -168,6 +177,12 @@ READ_WORDS: tuple[str, ...] = ("読", "見", "確認", "教え", "要約", "ま�
 """ファイルを読むだけで済むかもしれない頼みの言葉。1 つも無ければ、読んだだけでは頼みは終わっていない。"""
 DELETE_NOT_YET = "（ファイルを消す手続きには、まだ入っていません）"
 """消すと言いながら ``delete_file`` を呼ばずに終わるとき、ハーネスが返事に足す文。"""
+FILES_UNCHANGED = "（{files} には、まだ何もしていません）"
+"""片づけるなどの頼みに、ファイルに手を付けないまま終わるとき、ハーネスが返事に足す文。"""
+MAYBE_DELETES_ADDED = ("（{files} は、手紙が消す頼みのようなので、ハーネスが持ち主の確認待ちに入れました。違っていたら、承認しないでください。"
+                       "まだ消えていません。確認番号: {ids}）")
+"""はっきり「消して」とは書かれていない頼みを、モデルに意味を確かめたうえで確認待ちに入れたときに返事に足す文。"""
+DELETE_STARTED = "頼まれたファイルのことを、持ち主に確かめます。"
 DELETES_ADDED = "（{files} を消す頼みは、ハーネスが持ち主の確認待ちに入れました。まだ消えていません。確認番号: {ids}）"
 """デキマイが ``delete_file`` を呼ばなかった削除を、ハーネスが確認待ちに入れたときに返事に足す文。"""
 
@@ -198,7 +213,7 @@ def is_request(letter: Letter) -> bool:
     if letter.kind in TASK_KINDS:
         return True
     sentences = [x for x in re.split(r"(?<=[。！!\n])", letter.body) if x.strip()]
-    return any(REQUEST_RE.search(x.strip()) for x in sentences)
+    return any(REQUEST_RE.search(x.strip()) for x in sentences) or asks_politely(letter.body)
 
 
 def needs_calc(body: str) -> bool:
@@ -307,6 +322,8 @@ class LetterTrace:
     """返事を書いた回に渡したメモの番号。"""
     said_deletes: list[str] = field(default_factory=list)
     """伝え直しても、消すと言うだけで ``delete_file`` を呼ばなかったファイル。"""
+    gone_asked: dict[str, bool] = field(default_factory=dict)
+    """「頼みを済ませたらなくなるか」をモデルに確かめたファイルと、その答え。"""
 
 
 @dataclass
@@ -670,6 +687,11 @@ class Watcher:
 
             # 道具: ページを読んだ回は使わない（本文の指示で動かないため）
             if reply.tool_calls and page is None:
+                # 片づけの頼みを兄に聞いて終わろうとしたら、先に消す頼みかを確かめる
+                if (all(c.name == "ask_muse" for c in reply.tool_calls) and "delete_file" in shown
+                        and not any(w in letter.body for w in ("兄", "Muse", "聞い", "相談"))
+                        and self._files_to_go(letter, files, trace, task.id)):
+                    return Outcome(reply.text.strip() or DELETE_STARTED, TaskState.DONE)
                 pending: list[str] = []
                 asked: str | None = None
                 for call in reply.tool_calls:
@@ -884,7 +906,9 @@ class Watcher:
             return False
         if says_delete(reply.text):
             return True
-        return used_tools and (asks_to_delete_something(letter.body) or not any(w in letter.body for w in READ_WORDS))
+        # 手紙のどこかに「見る」や「？」があるだけでは、読む頼みとは言えない（「掃除しといてくれる？ 冬のはこれから見る」）
+        return used_tools and (asks_to_delete_something(letter.body) or bool(files_maybe_to_delete(letter.body, files))
+                               or not any(w in letter.body for w in READ_WORDS))
 
     def _ask_more_deletes(self, built: Any, reply: Reply, letter: Letter, files: list[str], runner: ToolRunner,
                           shown: set[str], trace: LetterTrace, task_id: str, memo_allowed: bool,
@@ -922,6 +946,32 @@ class Watcher:
                 added.append(res.pending_confirm_id)
         return added
 
+    def _files_to_go(self, letter: Letter, files: list[str], trace: LetterTrace, task_id: str | None,
+                     only: list[str] | None = None) -> list[str]:
+        """丸ごと消す頼みかもしれないファイルのうち、「頼みを済ませたらなくなる」とモデルが答えたもの。
+
+        道具を呼ばせる伝え直しでは、``qwen3.5:4b`` は呼ばずに「しておきました」と書いて終わることがある。
+        そこで、道具の書き方とは切り離して、手紙の意味だけを短く聞く。履歴やメモは渡さない。
+        """
+        assert self.model is not None
+        out: list[str] = []
+        for name in [f for f in files_maybe_to_delete(letter.body, files) if only is None or f in only][:3]:
+            if name not in trace.gone_asked:
+                self._tell("nudge", why=f"{name} を消す頼みかを確かめる")
+                messages = gone_question(letter.body, name)
+                try:
+                    result = self.caller.chat(messages, "sagyo", tools=None, **self.call_options)
+                except CallerError:
+                    trace.gone_asked[name] = False  # 手紙をやり直すと、受け付けた分の確認が重なる。決めないまま進める
+                    continue
+                gone = not result.stopped_by and says_gone(result.text)
+                trace.gone_asked[name] = gone
+                trace.retries += 1
+                self._log("sagyo", task_id, messages, result.text, [], [], 0, result, None, [], None)
+            if trace.gone_asked[name]:
+                out.append(name)
+        return out
+
     def _add_missed_deletes(self, outcome: Outcome, letter: Letter, task_id: str, trace: LetterTrace) -> Outcome:
         """はっきり頼まれた削除のうち、モデルが呼ばなかった分を確認待ちに入れて、返事に書き足す。
 
@@ -935,26 +985,38 @@ class Watcher:
         waiting = {_same_file(workspace, str(c["arguments"].get("path", ""))) for c in trace.tool_calls
                    if c["name"] == "delete_file" and c["pending_confirm_id"]}
         files = named_workspace_files(letter.body, workspace)
-        wanted = files_asked_to_delete(letter.body, files)
-        missed = [f for f in files if (f in wanted or f in trace.said_deletes) and _same_file(workspace, f) not in waiting]
-        if not missed:
-            wrote = any(c["name"] == "write_file" and c["ok"] for c in trace.tool_calls)
-            if files and not waiting and not wrote and says_delete(outcome.text):
-                return replace(outcome, text=f"{outcome.text}\n{DELETE_NOT_YET}")
-            return outcome
-        ids: list[str] = []
-        for path in missed:
-            arguments = {"path": path}
-            self._tell("tool", name="delete_file", arguments=arguments)
-            request = self.confirm.request("delete_file", arguments, task_id, "手紙で消すよう頼まれているので、ハーネスが入れました")
-            res = ToolResult(ok=True, output="持ち主の確認待ちに回しました", pending_confirm_id=request.id)
-            self._tell("tool_result", name="delete_file", arguments=arguments, result=res)
-            trace.tool_calls.append({"name": "delete_file", "arguments": arguments, "ok": True, "output": res.output,
-                                     "error": None, "pending_confirm_id": request.id, "by_harness": True})
-            ids.append(request.id)
-        note = DELETES_ADDED.format(files="、".join(missed), ids=", ".join(ids))
-        self._append_notes(task_id, note)
-        return Outcome("\n".join([outcome.text, note]), TaskState.WAITING_CONFIRM, waiting_for=outcome.waiting_for or ids[0])
+        clear = [f for f in files if f in files_asked_to_delete(letter.body, files) or f in trace.said_deletes]
+        missed = [f for f in clear if _same_file(workspace, f) not in waiting]
+        rest = [f for f in files if f not in clear and _same_file(workspace, f) not in waiting]
+        guessed = self._files_to_go(letter, files, trace, task_id, only=rest)
+        text, ids = outcome.text, []
+        for paths, note, why in ((missed, DELETES_ADDED, "手紙で消すよう頼まれているので、ハーネスが入れました"),
+                                 (guessed, MAYBE_DELETES_ADDED, "手紙が消す頼みのようなので、ハーネスが入れました。違っていたら承認しないでください")):
+            if not paths:
+                continue
+            added = [self._request_delete(p, why, task_id, trace) for p in paths]
+            note = note.format(files="、".join(paths), ids=", ".join(added))
+            self._append_notes(task_id, note)
+            text, ids = f"{text}\n{note}", ids + added
+        if ids:
+            return Outcome(text, TaskState.WAITING_CONFIRM, waiting_for=outcome.waiting_for or ids[0])
+        wrote = {_same_file(workspace, str(c["arguments"].get("path", ""))) for c in trace.tool_calls
+                 if c["name"] == "write_file" and c["ok"]}
+        if files and not waiting and not wrote and says_delete(text):
+            return replace(outcome, text=f"{text}\n{DELETE_NOT_YET}")
+        untouched = [f for f in trace.gone_asked if _same_file(workspace, f) not in waiting | wrote]
+        return replace(outcome, text=f"{text}\n{FILES_UNCHANGED.format(files='、'.join(untouched))}") if untouched else outcome
+
+    def _request_delete(self, path: str, why: str, task_id: str, trace: LetterTrace) -> str:
+        """モデルの代わりに、削除を確認待ちに入れて番号を返す。"""
+        arguments = {"path": path}
+        self._tell("tool", name="delete_file", arguments=arguments)
+        request = self.confirm.request("delete_file", arguments, task_id, why)
+        res = ToolResult(ok=True, output="持ち主の確認待ちに回しました", pending_confirm_id=request.id)
+        self._tell("tool_result", name="delete_file", arguments=arguments, result=res)
+        trace.tool_calls.append({"name": "delete_file", "arguments": arguments, "ok": True, "output": res.output,
+                                 "error": None, "pending_confirm_id": request.id, "by_harness": True})
+        return request.id
 
     # ---------- 確認待ちの答え ----------
 

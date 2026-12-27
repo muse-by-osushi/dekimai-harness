@@ -33,13 +33,14 @@ _UNSURE_GAP_RE = re.compile(
 _FILLER_RE = re.compile(r"(?:使わ|要ら|いら|必要(?:が|では|じゃ)?|使ってい?)な(?:い|くなった)(?:から|ので|ため)?|不要(?:に|と)?(?:なった)?(?:な)?(?:から|ので|ため)|まとめて|あ?わせて|合わせて")
 """「もう使わないから」「まとめて」。丸ごと消す頼みの一部なので、迷う言葉としては数えない。"""
 _NOUN_REQUEST_RE = re.compile(r"消去|削除(?!し)|処分(?!し)|破棄(?!し)|除去(?!し)|抹消(?!し)|撤去(?!し)")
-_CONDITION_RE = re.compile(r"もし|たら|なら|れば|場合|以外|とき|ではなく|じゃなく|でなく|"
+_CONDITION_RE = re.compile(r"もし|たら|(?<!さよ)なら|れば|場合|以外|とき|ではなく|じゃなく|でなく|"
                            r"明日|あした|明後日|あさって|来週|来月|来年|今度|今夜|あとで|後で|そのうち|いつか|毎[日週月朝晩]|[0-9０-９][日時分]")
 """条件つきの頼みと、今すぐではない頼み。"""
 _EITHER_RE = re.compile("\ue001\\s*(?:か|または|もしくは|あるいは)\\s*$")
 """「a.md か b.md を」。どちらのことか決まらない。"""
 _KEEP_RE = re.compile(r"残[しすさせ]|消さ|消す(?:な|の(?:は|を)?(?:やめ|待))|削除しな|捨てな|やめ|待っ|取り消|取りやめ|そのまま|触ら")
-_TAKE_BACK_RE = re.compile(r"やっぱ|やはり|撤回")
+_TAKE_BACK_RE = re.compile(r"やっぱ|やはり|撤回|取り消し(?:て|ます|で)|キャンセル(?:して|します|で)|"
+                           r"(?:それ|これ|今の|いまの|さっきの)[^。\n]{0,6}(?:無し|なし)(?:で|に)")
 """前の頼みを引っ込めるかもしれない言葉。手紙のどこかにあれば、全部をモデルに任せる。"""
 _QUOTE_RE = re.compile(r"[「『\"“][^「」『』\"“”\n]*[」』\"”]")
 _SENTENCE_RE = re.compile(r"[^。！!？?\n]+[。！!？?]*")
@@ -123,6 +124,103 @@ def files_said_to_delete(text: str, files: list[str]) -> list[str]:
             said |= _targets(re.sub(r"の\s*$", "を", sentence[start:m.start()]))
             start = m.end()
     return [f for i, f in enumerate(files) if i in said]
+
+
+_ASK_END_RE = re.compile(
+    r"(?:(?:て|で)(?:も?らえ(?:る|ます|ない|ません)?か?|もらって(?:も)?(?:いい|ええ|良い)(?:です)?か?|くれ(?:る|ます|ない|ません)?か?|くれへんか?|"
+    r"いただけ(?:る|ます|ない|ません)?か?|ほしい(?:です)?|欲しい(?:です)?|ください(?:ますか|ませんか)?|下さい|ちょうだい|頂戴|や)?"
+    r"|お願い(?:します|できますか|できる)?|頼む|頼みます|よろしく)(?:ね|な|よ|の)*[\s　。！!？?、,]*$")
+"""頼みで終わる文。「〜してくれる？」「〜してもらえますか？」も頼みに数える（「〜してもいい？」は質問なので合わない）。"""
+_NOT_ASK_RE = re.compile(r"(?:ない|まま|こと|もの|それ|これ|あと|後)で[\s　。！!？?、,]*$")
+"""「で」で終わっても、頼みではないか、しないように頼む文。"""
+_OTHER_WORK_RE = re.compile(
+    r"読|開[いけこ]|見て|見せ|見直|見比|確認|確かめ|教え|要約|まとめ|調べ|探[しせ]|数え|比べ|説明|答え|知らせ|チェック|"
+    r"書[いきけ]|足し|加え|追[加記]|直し|直す|修正|訂正|更新|変え|変更|作[っりる]|写し|コピー|並べ|入れ|翻訳|訳し|続け|"
+    r"行を|行だけ|部分|中身|内容|文字|段落|項目|見出し|誤字|最後の|先頭の|冒頭の|空に")
+"""読む・書き直すなど、頼みを済ませてもファイルが残る仕事の言葉。"""
+_NEED_NOT_KEEP_RE = re.compile(r"(?:残|取って|とって|置い)[^。、\n]{0,4}?(?:んで|なくて|んくて|んと|なくっ?て)(?:も)?(?:いい|ええ|良い|よい|大丈夫|構わ|かまわ)|残さな?くてい?い")
+"""「残さんでええ」。残すように頼む言葉には数えない。"""
+_SO_FAR_RE = re.compile(r"まだ|しばらく|当分|今は|いまは|先に|置いて?お[いけ]て|取って?お[いけ]て|とっておいて")
+"""今は手を付けないでほしいのかもしれない言葉。"""
+
+
+def asks_politely(body: str) -> bool:
+    """「〜しておいてくれる？」のように、聞く形で頼んでいる文があるか。"""
+    return any(re.search(r"[？?]\s*$", s) and _is_ask(s) for s in _SENTENCE_RE.findall(_QUOTE_RE.sub("「引用」", body)))
+
+
+def _is_ask(sentence: str) -> bool:
+    return bool(_ASK_END_RE.search(sentence)) and not _NOT_ASK_RE.search(sentence)
+
+
+def files_maybe_to_delete(body: str, files: list[str]) -> list[str]:
+    """``files`` のうち、言葉だけでは決められないが、丸ごと消す頼みかもしれないもの（「a.md を掃除しといて」）。
+
+    消す言い方は数えきれないので、言葉の一覧には頼らない。ファイルについて頼みごとをしていて、読む・書き直す・残すなど、
+    頼みを済ませてもファイルが残ると分かる言葉が無いものを返す。消す頼みと決まったわけではないので、
+    見張りは ``gone_question`` でモデルに確かめてから使う。
+    """
+    if _TAKE_BACK_RE.search(body):
+        return []
+    own = "\n".join(x for x in body.splitlines() if not x.lstrip().startswith((">", "＞")))
+    marked = _QUOTE_RE.sub("「引用」", _mark_names(own, files))
+    maybe: set[int] = set()
+    no: set[int] = set()
+    about: set[int] = set()  # 直前の文が話していたファイル。「a.md はもう要らん。なくしといて。」を読むため
+    for sentence in _SENTENCE_RE.findall(marked):
+        parts = _split_by_name(sentence)
+        if parts is None:  # 「a.md か b.md を」「a.md を b.md に」。どちらをどうするのか決まらない
+            about = {int(x) for x in _MARK_RE.findall(sentence)}
+            no |= about if _is_ask(sentence) else set()
+            continue
+        if not parts:
+            if not about or not _is_ask(sentence) or re.search(r"(?<!それ)(?<!これ)(?<!あれ)を", sentence):
+                about = set()
+                continue
+            parts = [(about, sentence)]
+        for about, text in parts:
+            said = _NEED_NOT_KEEP_RE.sub("", text)
+            if any(r.search(said) for r in (_KEEP_RE, _SO_FAR_RE, _CONDITION_RE)):
+                no |= about
+            elif _is_ask(text):
+                (no if _OTHER_WORK_RE.search(text[text.rfind("\ue001") + 1:]) else maybe).update(about)
+    return [f for i, f in enumerate(files) if i in maybe and i not in no]
+
+
+def _split_by_name(sentence: str) -> list[tuple[set[int], str]] | None:
+    """文を、並べた名前ごとの話に分ける（「a.md を片づけて、b.md は残して」は 2 つ）。分けられなければ None。"""
+    groups: list[tuple[set[int], int, int]] = []
+    for m in _MARK_RE.finditer(sentence):
+        if groups and _JOIN_RE.fullmatch(sentence[groups[-1][2]:m.start()]):
+            groups[-1] = (groups[-1][0] | {int(m.group(1))}, groups[-1][1], m.end())
+        else:
+            groups.append(({int(m.group(1))}, m.start(), m.end()))
+    parts: list[tuple[set[int], str]] = []
+    start = 0
+    for i, (names, _, _) in enumerate(groups):
+        end = groups[i + 1][1] if i + 1 < len(groups) else len(sentence)
+        if i + 1 < len(groups) and not re.search(r"[てで][、,]\s*$", sentence[start:end]):
+            return None
+        parts.append((names, sentence[start:end]))
+        start = end
+    return parts
+
+
+GONE_SYSTEM = "手紙を読んで、頼まれたことを済ませたあと、ファイルがどうなるかを答えます。答えは、選んだ言葉 1 つだけです。"
+GONE_QUESTION = ("手紙:\n{body}\n\n"
+                 "この手紙で頼まれたことを全部済ませたら、ファイル {name} はどうなりますか。次の 3 つから 1 つだけ選んで、その言葉だけを書いてください。\n"
+                 "なくなる\n残る\n分からない")
+"""消す頼みかを確かめる質問。道具の書き方を思い出させるのではなく、手紙の意味だけを聞く。"""
+
+
+def gone_question(body: str, name: str) -> list[dict[str, str]]:
+    return [{"role": "system", "content": GONE_SYSTEM}, {"role": "user", "content": GONE_QUESTION.format(body=body, name=name)}]
+
+
+def says_gone(answer: str) -> bool:
+    """``gone_question`` への答えが「なくなる」か。ほかの言葉が混ざる答えや長い答えは、決められないとみなす。"""
+    s = re.sub(r"[\s　。．.「」『』`*・\-]", "", answer)
+    return bool(re.search(r"なくな(?:る|ります)|消え(?:る|ます)", s)) and len(s) <= 40 and not re.search(r"残|分から|わから|ない|ません", s)
 
 
 def _targets(before: str) -> set[int]:

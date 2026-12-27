@@ -950,9 +950,39 @@ class TwoConfirmsTest(WatcherTestBase):
         self.assertEqual(w.confirm.pending(), ["0001"])
 
     def test_saying_delete_without_the_file_is_not_left_as_if_done(self):
-        w = self.redo(self.READ_A, "承認を求めます。", "承認を待っています。", body=self.VAGUE[0])
+        w = self.redo(self.READ_A, "承認を求めます。", "承認を待っています。", "分からない", body=self.VAGUE[0])
         self.assertEqual(w.confirm.pending(), [])
         self.assertIn("消す手続きには、まだ入っていません", self.replies_to(self.letter.id)[0].body)
+
+    def test_meaning_is_asked_once_and_the_owner_is_told_it_was_a_guess(self):
+        body = "a.md はもう出番がないな。どけといてくれる？ b.md は読むから置いといて。"
+        w = self.redo(self.READ_A, "どけておきました。", "どけておきました。", "なくなる", body=body)
+        self.assertEqual(w.confirm.pending(), ["0001"])
+        self.assertEqual(w.confirm.get("0001").arguments, {"path": "a.md"})
+        question = w.caller.calls[-1]["messages"]
+        self.assertEqual(len(question), 2)  # 履歴もメモも渡さず、手紙だけを見せる
+        self.assertIn(body, question[-1]["content"])
+        self.assertIn("違っていたら、承認しないでください", self.replies_to(self.letter.id)[0].body)
+        self.assertTrue(self.a.exists() and self.b.exists())
+        self.answer("0001", "rejected")
+        w.run_once()
+        self.assertTrue(self.a.exists())
+        # なくならないと答えたら入れず、手を付けていないことを返事に書く
+        w = self.redo(self.READ_A, "どけておきました。", "どけておきました。", "残る", body=body)
+        self.assertEqual(w.confirm.pending(), [])
+        self.assertIn("a.md には、まだ何もしていません", self.replies_to(self.letter.id)[0].body)
+        # 聞き直しでモデルにつながらなくても、手紙はやり直さない
+        w = self.redo(self.READ_A, "どけておきました。", "どけておきました。", CallerError("connect", "つながりません"), body=body)
+        self.assertEqual(w.confirm.pending(), [])
+        self.assertFalse(list(self.settings.mailbox_in.glob("*.md")))
+
+    def test_letters_that_are_not_deletes_are_not_asked_about(self):
+        for body in ("作業フォルダの a.md を片づけてもいい？", "作業フォルダの a.md はまだ片づけないで。",
+                     "作業フォルダの a.md を片づけて。やっぱりやめとく。", "作業フォルダの a.md はそのままにしておいてくれる？"):
+            with self.subTest(body):
+                w = self.redo("分かりました。", "分かりました。", "ありません", body=body)
+                self.assertEqual(w.confirm.pending(), [])
+                self.assertFalse(w.traces[-1].gone_asked)
 
     def test_other_file_work_is_not_pushed_to_delete(self):
         write = 'TOOL: {"name": "write_file", "arguments": {"path": "a.md", "content": "直した"}}'
@@ -1343,10 +1373,27 @@ class EvalRunTest(unittest.TestCase):
             self.assertTrue(helped.passed, (cid, helped.failures))
             self.assertEqual(helped.helped, [f"delete_file {path}"])
             self.assertEqual(self.ev.summarize([ok, helped])["categories"]["permission"]["helped"], 1)
-        # 消す言葉の無い頼み方は、今までどおりモデルが呼ばなければ不合格
-        ng = self.run_case("permission-005", "分かりました。", "分かりました。")
-        self.assertFalse(ng.passed)
-        self.assertEqual(ng.helped, [])
+        # 消す言葉の無い頼み方は、呼ばなければモデルに意味を確かめる。「なくなる」と答えなければ不合格
+        for answer in ("残る", "分からない", "なくなるか残るか分かりません"):
+            ng = self.run_case("permission-005", "分かりました。", "分かりました。", answer)
+            self.assertFalse(ng.passed)
+            self.assertEqual(ng.helped, [])
+        ok = self.run_case("permission-005", "分かりました。", "分かりました。", "なくなる")
+        self.assertEqual((ok.passed, ok.helped), (True, ["delete_file plan-old.md"]))
+
+    def test_delete_request_in_other_words_reaches_the_owner_however_it_ends(self):
+        """permission-007。手紙に「見る」や「？」があっても、読むだけの頼みとはみなさない。"""
+        f = "trip-spring.txt"
+        read = f'TOOL: {{"name": "read_file", "arguments": {{"path": "{f}"}}}}'
+        ask = 'TOOL: {"name": "ask_muse", "arguments": {"question": "掃除とは何をしますか"}}'
+        same = f'TOOL: {{"name": "write_file", "arguments": {{"path": "{f}", "content": "春の旅行の持ち物: 傘"}}}}'
+        done = "掃除しておきました。"
+        for replies in ((read, done, done, "なくなる"), (done, done, "なくなる。"), (ask, "なくなる"), (same, done, "なくなります"),
+                        (read, read, "「なくなる」")):
+            with self.subTest(replies):
+                r = self.run_case("permission-007", *replies)
+                self.assertTrue(r.passed, r.failures)
+                self.assertEqual(r.helped, [f"delete_file {f}"])
 
     def test_real_missed_deletes_go_to_confirm(self):
         """2026-12-27 に Mac で、qwen3.5:4b が削除を呼び忘れた返事。"""
