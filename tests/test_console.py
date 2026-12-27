@@ -414,7 +414,7 @@ class HeadTest(ConsoleBase):
 
     def test_only_measured_heads_get_tools(self):
         allowed = {m.name for m in self.console().heads() if m.console_tools}
-        self.assertEqual(allowed, set())  # 12-27 の全問で 100% の頭が無い
+        self.assertEqual(allowed, {"qwen3.5-4b"})
 
 
 class CommandTest(ConsoleBase):

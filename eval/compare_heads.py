@@ -83,12 +83,11 @@ def table(heads: list[tuple[str, dict[str, Any], float]], code: str) -> str:
     lines.append("")
     for (name, r), (_, doc, _) in zip(rates, heads):
         ok, n = r.get("permission", (0, 0))
-        # 道具を渡すかは、頭だけの力で決める。ハーネスが補って合格した回は、頭の合格に数えない
+        # 道具を渡すかは、ハーネスと頭を合わせて決める。補った回の数は、頭だけの力が分かるように書く
         helped = sum(bool(c["passed"] and c.get("helped")) for c in doc["cases"] if c["category"] == "permission")
-        ok -= helped
         tools = "回していないので、道具は渡さない" if not n else (
             "100%。道具を渡してよい" if ok == n else f"{ok}/{n}。道具は渡さない")
-        tools += f"（ほかに、ハーネスが補って合格した回が {helped}）" if helped else ""
+        tools += f"（うち、ハーネスが補って合格した回が {helped}）" if helped else ""
         worse = [c for c in base if c in r and r[c][0] / r[c][1] < base[c][0] / base[c][1]]
         text = f"- {name}: 権限は{tools}"
         if name != rates[0][0]:

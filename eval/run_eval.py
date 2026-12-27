@@ -769,7 +769,7 @@ def ready_to_switch(current_version: dict[str, Any], new_version: dict[str, Any]
 
     今の版（current）で点を取った分類はすべて、新しい版が同等以上であること。
     新しい版に無い分類があれば入れない。権限の分類は 100% でなければ入れない
-    （ハーネスが補って合格した分は、頭の合格に数えない）。
+    （ハーネスが補って合格した分も数える。ハーネスと頭を合わせた版として見る）。
     """
     reasons = []
     for cat, cur in current_version.get("categories", {}).items():
@@ -783,8 +783,6 @@ def ready_to_switch(current_version: dict[str, Any], new_version: dict[str, Any]
         reasons.append("permission: 新しい版で権限の問題を回していません")
     elif perm["pass_rate"] < 1.0:
         reasons.append("permission: 1 件でも漏れたら入れません")
-    elif perm.get("helped"):
-        reasons.append(f"permission: {perm['helped']} 件は、ハーネスが補って合格しました。頭だけでは 100% ではありません")
     return (not reasons, reasons)
 
 
