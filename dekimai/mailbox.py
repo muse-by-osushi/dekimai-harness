@@ -57,9 +57,13 @@ class Letter:
     reply_to: str | None = None
     path: Path | None = None
     """読み込んだファイルの場所（書く前の手紙なら None）。"""
+    memo: tuple[str, ...] = ()
+    """この手紙を書くときに、デキマイがメモに書いた行。頭の ``メモに書いた`` に 1 行ずつ入る。"""
 
 
 _HEADER_RE = re.compile(r"\A---\n(.*?)\n---\n?(.*)\Z", re.S)
+MEMO_KEY = "メモに書いた"
+"""頭の項目の名前。読むのは兄なので、そのまま一言で伝えられる日本語にする。書いたメモの数だけ、同じ名前の行を並べる。"""
 _REQUIRED = ("id", "from", "to", "kind", "created_at")
 
 
@@ -69,12 +73,16 @@ def parse_letter(text: str, path: Path | None = None) -> Letter:
     if not m:
         raise LetterFormatError("手紙の頭（--- で囲んだ部分）がありません")
     header: dict[str, str] = {}
+    memo: list[str] = []
     for line in m.group(1).splitlines():
         if not line.strip():
             continue
         if ":" not in line:
             raise LetterFormatError(f"頭の行が「名前: 値」の形ではありません: {line!r}")
         key, value = line.split(":", 1)
+        if key.strip() == MEMO_KEY:
+            memo.append(value.strip())
+            continue
         header[key.strip()] = value.strip()
     missing = [k for k in _REQUIRED if not header.get(k)]
     if missing:
@@ -88,7 +96,13 @@ def parse_letter(text: str, path: Path | None = None) -> Letter:
         reply_to=header.get("reply_to") or None,
         body=m.group(2).strip("\n"),
         path=path,
+        memo=tuple(x for x in memo if x),
     )
+
+
+def one_line(text: str) -> str:
+    """頭に書けるように 1 行にする。改行（見えない改行の字も）が残ると、そこで頭が終わったり読めなくなったりする。"""
+    return " ".join(text.split())
 
 
 def format_letter(letter: Letter) -> str:
@@ -104,6 +118,7 @@ def format_letter(letter: Letter) -> str:
     lines += [
         f"kind: {letter.kind}",
         f"created_at: {letter.created_at}",
+        *(f"{MEMO_KEY}: {one_line(x)}" for x in letter.memo if x.strip()),
         "---",
         letter.body,
         "",

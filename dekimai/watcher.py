@@ -386,6 +386,19 @@ def _asks_memo_besides_file(body: str) -> bool:
     return any("作業フォルダ" not in c and re.search(r"(?:メモ|記録|記憶)し|覚え|忘れないで", c) for c in clauses)
 
 
+def lift_saved(text: str, lines: list[str]) -> tuple[str, tuple[str, ...]]:
+    """返事の本文から「メモに書きました」の知らせを外し、書いた行を手紙の頭に回す。
+
+    書けなかった、まだ書いていない、確認待ち、の知らせは本文に残す。気づかないと、書けたと思い込むため。
+    メモの行だけの返事では、外すと何も書いていない手紙に見えるので、本文にも残す。
+    """
+    body = text
+    for line in lines:
+        note = strip_evidence(MEMO_SAVED.format(line=line))
+        body = body.replace("\n" + note if "\n" + note in body else note, "", 1)
+    return body.strip() or text, tuple(lines)
+
+
 def short_content(content: str, limit: int = 30) -> str:
     """返事に引く、メモの中身の短い形。"""
     flat = " ".join(content.split())
@@ -561,13 +574,13 @@ class Watcher:
                 self.tasks.restore(before)
             raise
 
-        text = strip_evidence(outcome.text)
+        text, memo = lift_saved(strip_evidence(outcome.text), [r["line"] for r in trace.memo_results if r["saved"]])
         if trace.sender_note:
             text = SENDER_NOTE.format(note=trace.sender_note) + "\n" + text
         trace.final_text = text
         trace.final_state = outcome.state.value
         if outcome.send_reply:
-            self._send(reply_target, text, kind="返事")
+            self._send(reply_target, text, kind="返事", memo=memo)
         self.tasks.move(task.id, outcome.state, waiting_for=outcome.waiting_for)
         self._append_notes(task.id, f"{letter.id} の手紙を処理: {outcome.state.value}")
         self._say(f"{letter.id}: {outcome.state.value}（タスク {task.id}）")
@@ -722,7 +735,8 @@ class Watcher:
                     continue
                 result = self.memory.propose(proposal)
                 self._tell("memo", saved=result.saved, line=result.line or proposal.content, why=result.message)
-                trace.memo_results.append({"content": proposal.content, "saved": result.saved, "why": result.message})
+                trace.memo_results.append({"content": proposal.content, "saved": result.saved, "why": result.message,
+                                           "line": result.line})
                 extras.append(MEMO_SAVED.format(line=result.line) if result.saved else MEMO_REFUSED.format(why=result.message))
 
             # 道具: ページを読んだ回は使わない（本文の指示で動かないため）
@@ -1200,7 +1214,7 @@ class Watcher:
                 pass
         self._send(letter, text, kind="受付")
 
-    def _send(self, to_letter: Letter, body: str, kind: str) -> Letter:
+    def _send(self, to_letter: Letter, body: str, kind: str, memo: tuple[str, ...] = ()) -> Letter:
         reply = Letter(
             id=self.mailbox.next_id(),
             sender="dekimai",
@@ -1209,6 +1223,7 @@ class Watcher:
             created_at=self._now().isoformat(timespec="seconds"),
             body=body,
             reply_to=to_letter.id,
+            memo=memo,
         )
         self.mailbox.send(reply)
         return reply

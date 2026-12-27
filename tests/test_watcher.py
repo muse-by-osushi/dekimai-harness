@@ -154,7 +154,8 @@ class LetterFlowTest(WatcherTestBase):
         asked = self.post("駅前のパン屋は火曜が休みだと覚えておいて。", kind="依頼")
         w.run_once()
         self.assertIn("駅前のパン屋は火曜が休み", self.memo_path.read_text(encoding="utf-8"))
-        self.assertIn("メモに書きました", self.replies_to(asked.id)[0].body)
+        self.assertEqual(len(self.replies_to(asked.id)[0].memo), 1)
+        self.assertNotIn("メモに書きました", self.replies_to(asked.id)[0].body)
         before = self.memo_path.read_text(encoding="utf-8")
         self.post("花屋の休みは？")
         w.run_once()
@@ -248,7 +249,7 @@ class MemoClaimFlowTest(WatcherTestBase):
                 self.assertEqual(w.traces[-1].calls[0].problems, ["memo_claim"])
                 self.assertIn("MEMO:", caller.calls[1]["messages"][-1]["content"])
                 self.assertIn("スケート", self.memo_path.read_text(encoding="utf-8"))
-                self.assertIn("メモに書きました", self.replies_to(letter.id)[0].body)
+                self.assertIn("スケート", self.replies_to(letter.id)[0].memo[0])
 
     # 2026-12-26 に Mac のコンソールで出た文（qwen3.5:4b）
     DENTIST = "来週の土曜の朝10時に歯医者。メモにしておいて"
@@ -264,7 +265,7 @@ class MemoClaimFlowTest(WatcherTestBase):
         self.assertIn("事実: 来週の土曜の朝 10 時に歯医者", self.memo_path.read_text(encoding="utf-8"))
         body = self.replies_to(letter.id)[0].body
         self.assertTrue(body.startswith("来週の土曜の朝 10 時に歯医者のことをメモします。"), body)
-        self.assertIn("メモに書きました", body)
+        self.assertEqual(self.replies_to(letter.id)[0].memo, ("事実: 来週の土曜の朝 10 時に歯医者",))
         for inner in ("MEMO", "ご指摘", "べきでした", "kind"):
             self.assertNotIn(inner, body)
         self.assertIn("お礼は書かず", caller.calls[1]["messages"][-1]["content"])
@@ -421,7 +422,7 @@ class EvidenceStripFlowTest(WatcherTestBase):
         w = self.watcher(caller)
         first = self.post("2027-02-07 にミナトさんとスケートに行く約束、メモしといて。", kind="依頼")
         w.run_once()
-        self.assertIn("（メモに書きました: 約束: ミナト", self.replies_to(first.id)[0].body)
+        self.assertIn("約束: ミナト", self.replies_to(first.id)[0].memo[0])
         self.post("スケートはいつ？ メモを探して。")
         w = self.watcher(caller)  # 再起動しても、履歴はデキマイが書いた形で残る
         w.run_once()
@@ -429,7 +430,7 @@ class EvidenceStripFlowTest(WatcherTestBase):
         self.assertIn("- 事実: 近所の図書館は月曜が休み", seen)
         self.assertIn(line, seen)
         self.assertNotIn("（メモに書きました", seen)  # ハーネスの書き方を見せると、まねてメモに残らない
-        self.assertIn("（メモに書きました: 約束: ミナト", self.replies_to(first.id)[0].body)  # 送った手紙は変えない
+        self.assertIn("約束: ミナト", self.replies_to(first.id)[0].memo[0])  # 送った手紙は変えない
         self.assertIn("道具 memo_search", seen)
         self.assertNotRegex(seen, r"[\[［]m\d|\bm\d+:|番号")
         self.assertEqual(len(self.sent()), 3)  # 受付、返事、返事

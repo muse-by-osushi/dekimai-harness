@@ -188,9 +188,8 @@ class DeclineFlowTest(WatcherTestBase):
         _, body, memo = self.ask(self.BOTH, f"楽しみですね。\n{self.FLOWERS}\n{self.TEA}")
         self.assertIn("花見に行く", memo)
         self.assertNotIn("お茶", memo)
-        self.assertIn("（メモに書きました: 約束: 花見に行く", body)
         self.assertIn("（メモには書きませんでした: 「兄は今日、温かいお茶を飲んだ」はメモしなくていいとあったので）", body)
-        self.assertEqual(as_written(body), f"楽しみですね。\n{self.FLOWERS}")  # 知らせは、次の手紙の履歴に入れない
+        self.assertEqual(as_written(body), "楽しみですね。")  # 知らせは、次の手紙の履歴に入れない
 
     def test_asked_part_not_written_is_still_said(self):
         _, body, memo = self.ask(self.BOTH, f"楽しみですね。\n{self.TEA}")

@@ -43,7 +43,7 @@ from pathlib import Path
 from typing import Any
 
 from dekimai.config import Mode, ModelConfig
-from dekimai.mailbox import Letter
+from dekimai.mailbox import Letter, one_line
 from dekimai.memory import (
     ALREADY_IN_MEMO,
     DEFAULT_MAX_CHARS,
@@ -140,7 +140,7 @@ _SENDER_NOTE_RE = re.compile(r"\A（注記: [^\n]*）\n")
 _READ_PART_RE = re.compile(r"^（長いので、[^\n]*(?:最初の [\d,]+ 字だけを読みました|読めませんでした)）[ \t]*(?:\n|\Z)", re.M)
 
 
-def as_written(body: str) -> str:
+def as_written(body: str, memo: tuple[str, ...] = ()) -> str:
     """送った返事を、デキマイが書いた形に戻す。履歴はデキマイが次の返事を書くときの見本になる。
 
     メモに書いた分は、ハーネスが「（メモに書きました: 事実: …）」と書き換えて送っている。これをそのまま見せると、
@@ -149,15 +149,22 @@ def as_written(body: str) -> str:
     デキマイが書くものではないので外す。
     削除の確認待ちの文は残す。まだ消えていないことは、ほかでは伝わらない。
     送る手紙と、保存した手紙のファイルは変えない。
+
+    ``memo`` は、手紙の頭の「メモに書いた」の行。本文には出ないので、``MEMO:`` の行に戻して後ろに足す。
+    足さないと、メモを頼まれても行を書かない見本になる。
     """
     def back(m: re.Match[str]) -> str:
         proposal = parse_saved(m[1])
         return memo_directive(proposal) + "\n" if proposal else ""
 
     refused = _REFUSED_NOTE_RE.findall(body)
+    in_body = {one_line(x) for x in _SAVED_NOTE_RE.findall(body)}
+    proposals = [parse_saved(x) for x in memo if one_line(x) not in in_body]
+    lines = [memo_directive(p) for p in proposals if p]
     text = _SENDER_NOTE_RE.sub("", body)
     for pattern, to in ((_SAVED_NOTE_RE, back), (_REFUSED_NOTE_RE, ""), (_NOT_YET_RE, ""), (_READ_PART_RE, "")):
         text = pattern.sub(to, text)
+    text = "\n".join([text.strip(), *lines])
     if not text.strip() and ALREADY_IN_MEMO in refused:
         return ALREADY_IN_MEMO + "。"
     return text.strip()
@@ -182,7 +189,7 @@ def history_from_letters(received: list[Letter], replies: list[Letter], max_pair
     for letter in pairs:
         messages.append({"role": "user", "content": render_letter(letter)})
         reply = reply_by_letter.get(letter.id)
-        written = as_written(reply.body) if reply is not None else ""
+        written = as_written(reply.body, reply.memo) if reply is not None else ""
         if written:
             messages.append({"role": "assistant", "content": written})
     return messages
