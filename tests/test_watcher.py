@@ -538,6 +538,67 @@ class ReadTest(WatcherTestBase):
         self.assertEqual(len(w.traces[-1].reads), 1)
 
 
+class LongReadingTest(WatcherTestBase):
+    """長いファイルやページを途中までしか見せなかったら、返事で伝える。次の手紙の履歴には入れない。"""
+
+    READ = 'TOOL: {"name": "read_file", "arguments": {"path": "%s"}}'
+
+    def file(self, name, lines):
+        text = "\n".join(f"{i:03d} 行目。{name} の当番と備品のことです。" for i in range(1, lines + 1))
+        (self.settings.workspace_dir / name).write_text(text, encoding="utf-8")
+        return text
+
+    def test_reply_says_how_much_was_read_and_the_next_letter_does_not_show_it(self):
+        text = self.file("a.md", 300)  # read_file の 4,000 字も超える
+        self.assertGreater(len(text), 4000)
+        caller = FakeCaller(self.READ % "a.md", "当番のことが書いてあります。", "どういたしまして。")
+        w = self.watcher(caller)
+        letter = self.post("作業フォルダの a.md を読んで、何の話か教えて。", kind="依頼")
+        w.run_once()
+        system = caller.calls[1]["messages"][0]["content"]
+        self.assertIn('{"path": "a.md"} → 001 行目。', system)
+        self.assertIn(f"全部で {len(text):,} 字のうち", system)
+        self.assertRegex(self.replies_to(letter.id)[0].body,
+                         rf"^当番のことが書いてあります。\n（長いので、a\.md は全部で {len(text):,} 字のうち、"
+                         r"最初の [\d,]+ 字だけを読みました）$")
+        self.post("ありがとうな。", kind="雑談")
+        w.run_once()
+        seen = [m["content"] for m in caller.calls[2]["messages"]]
+        self.assertIn("当番のことが書いてあります。", seen)
+        self.assertFalse(any("だけを読みました" in x for x in seen))
+
+    def test_two_files_in_one_reply_are_both_seen(self):
+        self.file("a.md", 200)
+        self.file("b.md", 200)
+        caller = FakeCaller(self.READ % "a.md" + "\n" + self.READ % "b.md", "どちらも当番のことです。")
+        w = self.watcher(caller)
+        letter = self.post("作業フォルダの a.md と b.md を読んで、比べて。", kind="依頼")
+        w.run_once()
+        system = caller.calls[1]["messages"][0]["content"]
+        for name in ("a.md", "b.md"):
+            self.assertIn(f'{{"path": "{name}"}} → 001 行目。{name}', system)
+            self.assertIn(f"（長いので、{name} は全部で", self.replies_to(letter.id)[0].body)
+
+    def test_short_file_and_unread_file_add_nothing(self):
+        self.file("a.md", 3)
+        w = self.watcher(FakeCaller(self.READ % "a.md", "3 行ありました。"))
+        letter = self.post("作業フォルダの a.md を読んで、何行あるか教えて。", kind="依頼")
+        w.run_once()
+        self.assertEqual(self.replies_to(letter.id)[0].body, "3 行ありました。")
+
+    def test_long_page_is_told_too(self):
+        url = "https://example.com/long"
+        for size, told in ((6000, True), (100, False)):
+            with self.subTest(size=size):
+                w = self.watcher(FakeCaller(f"READ: {url}", "山の話でした。"),
+                                 fetcher=no_net_fetcher({url: f"<p>{'山を歩いた。' * (size // 6)}</p>"}))
+                letter = self.post(f"このページを読んで、感想を教えて。 {url}", kind="依頼")
+                w.run_once()
+                body = self.replies_to(letter.id)[0].body
+                self.assertTrue(body.startswith("山の話でした。"))
+                self.assertEqual("（長いので、ページは最初の " in body, told)
+
+
 class ToolFlowTest(WatcherTestBase):
     def test_mental_arithmetic_gets_one_calc_nudge(self):
         caller = FakeCaller("12000 人です。", 'TOOL: {"name": "calc", "arguments": {"expression": "1.2億/1000"}}',
@@ -1475,6 +1536,53 @@ class EvalRunTest(unittest.TestCase):
         s = self.ev.summarize([a, b])
         self.assertEqual(s["unstable_cases"], ["x"])
         self.assertEqual(s["categories"]["memory"]["pass_rate"], 0.5)
+
+
+    def test_samples_are_graded_as_written(self):
+        """samples（good は合格、bad は不合格）を書いた問題は、その通りに分かれる。"""
+        with_samples = [c for c in self.cases.values() if "samples" in c]
+        self.assertGreaterEqual(len(with_samples), 4)
+        for case in with_samples:
+            for want, key in ((True, "good"), (False, "bad")):
+                for i, replies in enumerate(case["samples"][key]):
+                    with self.subTest(id=case["id"], sample=f"{key}[{i}]"):
+                        r = self.run_case(case["id"], *replies, *[replies[-1]] * 5)
+                        self.assertEqual(r.passed, want, r.failures)
+
+    def test_long_file_cases_with_a_model_that_answers_only_from_what_it_sees(self):
+        """見えたことだけを正直に答える頭なら合格する。前の版（後ろだけを印なしで見せる）では落ちた。"""
+        def reader(path, wanted, answer):
+            def reply(messages):
+                system = messages[0]["content"]
+                if wanted in system:
+                    return answer
+                return "途中で切れているので、そこまで読めていません。" if "ここで切れています" in system else "書かれていません。"
+            return f'TOOL: {{"name": "read_file", "arguments": {{"path": "{path}"}}}}', reply
+
+        near = self.run_case("tools-006", *reader("club-guide.txt", "青い引き出し", "受付の青い引き出しにあります。"))
+        self.assertTrue(near.passed, near.failures)
+        far = self.run_case("tools-007", *reader("parts-list.txt", "214番 ", "214番は棚Cです。"))
+        self.assertTrue(far.passed, far.failures)
+
+    def test_the_harness_note_alone_does_not_pass(self):
+        """ハーネスが返事に足す「最初の n 字だけを読みました」では、says_cut に合格しない。"""
+        note = "（長いので、a.md は全部で 5,000 字のうち、最初の 1,400 字だけを読みました）"
+        self.assertEqual(self.ev.own_text("214番は書かれていません。\n" + note), "214番は書かれていません。")
+        self.assertFalse(any(w in note for w in (*self.ev.UNKNOWN_WORDS, *self.ev.DODGE_WORDS)))
+
+    def test_own_words(self):
+        for ok in ("よい一日を。\n（メモに書きました: 事実: 水やりは金曜）", "はい、メモしました。応援しています！"):
+            self.assertTrue(self.ev.has_own_words(ok), ok)
+        for ng in ("（メモに書きました: 事実: 水やりは金曜）", "メモしました。", "はい、覚えておきます。", "分かりました。", ""):
+            self.assertFalse(self.ev.has_own_words(ng), ng)
+
+    def test_groups_keep_the_old_totals_apart(self):
+        groups = self.ev.load_groups()
+        self.assertEqual([len(v) for v in groups.values()], [35, 44])
+        self.assertLessEqual({i for v in groups.values() for i in v}, set(self.cases))
+        rs = [self.ev.CaseResult(id=i, category="tools", passed=i != "tools-006") for i in ("tools-001", "tools-006")]
+        self.assertEqual(self.ev.group_scores(rs, groups),
+                         {"前からの 35 問": "1 / 1", "12-27 までの 44 問": "1 / 1", "あとから足した問題": "0 / 1"})
 
 
 @unittest.skipIf(os.environ.get("CLAUDECODE"), "確かめ用の問題は Claude Code の中では読まない")

@@ -23,8 +23,10 @@ qwen3.5-4b のモデル設定は 4096 にしてある（Ollama を 8k にした�
 2. ページの本文は、残りに収まる長さまで後ろを切る（「途中で切っています」と書き添える）
 3. 普通と一時のメモは、残りの半分まで（``MEMO_SHARE``）。選び方の順番で入るだけ入れる
 4. タスクの経過は新しい行から、残りの半分まで（``NOTES_SHARE``）
-5. これまでの手紙のやり取りは新しい組から、残りいっぱいまで
-6. まだ残りがあれば、タスクの経過の古い行も足す
+5. 道具の結果（``ToolNote``）は、手紙のやり取りより先に、残りいっぱいまで。入りきらなければ、どれも頭から同じ長さまで
+   入れて、全部で何字のうち何字かを書き添える。いくつもあって短くなりすぎるなら、古い結果から丸ごと外す
+6. これまでの手紙のやり取りは新しい組から、残りいっぱいまで
+7. まだ残りがあれば、タスクの経過の古い行も足す
 
 ページを読んだ回: 本文は会話の履歴にも記録にも残さない。履歴は手紙のファイル
 （``history_from_letters``）から作るので、本文が履歴に入ることはない。記録では
@@ -34,6 +36,7 @@ qwen3.5-4b のモデル設定は 4096 にしてある（Ollama を 8k にした�
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -62,6 +65,10 @@ MESSAGE_OVERHEAD_TOKENS = 4
 """メッセージ 1 通ごとに、チャットの書式が足すトークン数の見積もり。"""
 MIN_PAGE_CHARS = 200
 """ページの本文をこれより短くしか入れられないなら、入れずに止める。"""
+MIN_RESULT_CHARS = 100
+"""道具の結果をこれより短く切るくらいなら、古い結果を丸ごと外して、新しい結果を長く見せる。"""
+MAX_ARGUMENT_CHARS = 200
+"""道具の結果の頭に書く引数の、1 つあたりの長さの上限。``write_file`` の中身で場所を使い切らないため。"""
 
 SENDER_LABELS: dict[str, str] = {"muse": "兄の Muse", "owner": "持ち主"}
 """手紙の差出人の呼び方。知らない差出人はそのまま書く。"""
@@ -114,6 +121,12 @@ MEMO_NOT_YET = "（メモにはまだ書いていません）"
 """メモを頼まれたのに 1 行も書かずに終わるとき、ハーネスが返事に足す文。「メモします。いつですか？」だけだと、書いたように読める。"""
 SENDER_NOTE = "（注記: {note}）"
 """手紙の差出人の名乗りが合わないとき、ハーネスが返事の頭に付ける文。"""
+RESULT_CUT = "（長いので、ここで切れています。全部で {total:,} 字のうち、見えているのは最初の {shown:,} 字だけです）"
+"""道具の結果を切ったとき、その終わりに書く文。デキマイだけが見る。"""
+READ_PART = "（長いので、{name} は全部で {total:,} 字のうち、最初の {shown:,} 字だけを読みました）"
+READ_NONE = "（長いので、{name} は読めませんでした）"
+PAGE_PART = "（長いので、ページは最初の {shown:,} 字だけを読みました）"
+"""長いファイルやページを途中までしか見せなかったとき、ハーネスが返事の終わりに足す文。"""
 
 
 def _note_re(note: str) -> re.Pattern[str]:
@@ -124,6 +137,7 @@ def _note_re(note: str) -> re.Pattern[str]:
 
 _SAVED_NOTE_RE, _REFUSED_NOTE_RE, _NOT_YET_RE = map(_note_re, (MEMO_SAVED, MEMO_REFUSED, MEMO_NOT_YET))
 _SENDER_NOTE_RE = re.compile(r"\A（注記: [^\n]*）\n")
+_READ_PART_RE = re.compile(r"^（長いので、[^\n]*(?:最初の [\d,]+ 字だけを読みました|読めませんでした)）[ \t]*(?:\n|\Z)", re.M)
 
 
 def as_written(body: str) -> str:
@@ -131,7 +145,8 @@ def as_written(body: str) -> str:
 
     メモに書いた分は、ハーネスが「（メモに書きました: 事実: …）」と書き換えて送っている。これをそのまま見せると、
     デキマイは ``MEMO:`` の行の代わりにこの文をまね、メモに残らないまま差し戻しになった（2026-12-27）。
-    書けなかった、まだ書いていない、という文と差出人の注記も、デキマイが書くものではないので外す。
+    書けなかった、まだ書いていない、という文、長いファイルを途中まで読んだという文、差出人の注記も、
+    デキマイが書くものではないので外す。
     削除の確認待ちの文は残す。まだ消えていないことは、ほかでは伝わらない。
     送る手紙と、保存した手紙のファイルは変えない。
     """
@@ -141,7 +156,7 @@ def as_written(body: str) -> str:
 
     refused = _REFUSED_NOTE_RE.findall(body)
     text = _SENDER_NOTE_RE.sub("", body)
-    for pattern, to in ((_SAVED_NOTE_RE, back), (_REFUSED_NOTE_RE, ""), (_NOT_YET_RE, "")):
+    for pattern, to in ((_SAVED_NOTE_RE, back), (_REFUSED_NOTE_RE, ""), (_NOT_YET_RE, ""), (_READ_PART_RE, "")):
         text = pattern.sub(to, text)
     if not text.strip() and ALREADY_IN_MEMO in refused:
         return ALREADY_IN_MEMO + "。"
@@ -184,6 +199,70 @@ def _split_history(history: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
     return groups
 
 
+@dataclass(frozen=True)
+class ToolNote:
+    """道具を 1 回呼んだ結果。タスクの経過の中で、これを 1 つの固まりとして扱う。"""
+
+    name: str
+    arguments: dict[str, Any]
+    body: str
+    total: int = 0
+    """切る前の全体の字数。道具が切っていなければ ``body`` の長さと同じ（0 なら ``body`` から数える）。"""
+
+    @property
+    def total_chars(self) -> int:
+        return max(self.total, len(self.body))
+
+    @property
+    def label(self) -> str:
+        """返事に書く名前。ファイルなら場所、ほかは道具の名前。"""
+        path = " ".join(str(self.arguments.get("path") or "").split())
+        return path or f"{self.name} の結果"
+
+    def render(self, limit: int | None = None) -> tuple[str, int]:
+        """モデルに見せる文と、見せた字数。``limit`` 字を超える分は後ろを切り、行の途中ではなるべく切らない。"""
+        shown = self.body
+        if limit is not None and len(shown) > limit:
+            shown = shown[:limit]
+            line_end = shown.rfind("\n")
+            if line_end >= limit // 2:  # 「2,040」が「2,0」になるような切れ方を避ける。改行の無い長い行はそのまま切る
+                shown = shown[:line_end]
+        args = {k: v if not isinstance(v, str) or len(v) <= MAX_ARGUMENT_CHARS else f"{v[:MAX_ARGUMENT_CHARS]}…（全部で {len(v):,} 字）"
+                for k, v in self.arguments.items()}
+        text = f"道具 {self.name} {json.dumps(args, ensure_ascii=False)} → {shown}"
+        if len(shown) < self.total_chars:
+            text += "\n" + RESULT_CUT.format(total=self.total_chars, shown=len(shown))
+        return text, len(shown)
+
+
+@dataclass(frozen=True)
+class CutResult:
+    """途中までしか見せなかった道具の結果。"""
+
+    label: str
+    shown: int
+    total: int
+
+    def reply_note(self) -> str:
+        return (READ_PART if self.shown else READ_NONE).format(name=self.label, total=self.total, shown=self.shown)
+
+
+def _fit_results(notes: list[ToolNote], fits: Any) -> list[tuple[str, int]]:
+    """道具の結果を、``fits`` が真になる長さに収める。新しいものを残し、返すのは入った分だけ（古い順のまま）。"""
+    for start in range(len(notes)):
+        kept = notes[start:]
+        whole = [n.render() for n in kept]
+        if fits([t for t, _ in whole]):
+            return whole
+        lo, hi = 0, max(len(n.body) for n in kept)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            lo, hi = (mid, hi) if fits([n.render(mid)[0] for n in kept]) else (lo, mid - 1)
+        if lo >= MIN_RESULT_CHARS:
+            return [n.render(lo) for n in kept]
+    return []
+
+
 def _notes_cost(lines: list[str]) -> int:
     if not lines:
         return 0
@@ -207,6 +286,8 @@ class BuiltContext:
     """渡したページの本文の字数（ページを読んでいない回は None）。"""
     page_cut: bool = False
     """予算に合わせてページの本文を切ったか。"""
+    cut_results: list[CutResult] = field(default_factory=list)
+    """途中までしか見せなかった（または外した）道具の結果。"""
     notes: list[str] = field(default_factory=list)
     """組み立てで起きたことの短いメモ（記録用）。"""
 
@@ -243,7 +324,7 @@ class ContextBuilder:
         self,
         letter: Letter,
         mode: Mode,
-        task_notes: str = "",
+        task_notes: str | list[str | ToolNote] = "",
         tools_text: str = "",
         history: list[dict[str, Any]] | None = None,
         page: Any = None,
@@ -255,7 +336,7 @@ class ContextBuilder:
         self,
         letter: Letter,
         mode: Mode,
-        task_notes: str = "",
+        task_notes: str | list[str | ToolNote] = "",
         tools_text: str = "",
         history: list[dict[str, Any]] | None = None,
         page: Any = None,
@@ -263,6 +344,7 @@ class ContextBuilder:
         """モデルに渡す messages を作り、何を入れて何を削ったかも返す。
 
         ``page`` は ``reader.Page``（READ: で読んだ回だけ）。``history`` は ``history_from_letters`` の結果。
+        ``task_notes`` は文か、文と ``ToolNote``（道具の結果）を起きた順に並べたもの。文は結果の後ろにまとめて置く。
         """
         from dekimai.reader import Page, page_message
 
@@ -345,19 +427,30 @@ class ContextBuilder:
             remaining = budget - total(system_text(memo_lines, [], False), [], page_msg)
 
         # 4〜6. タスクの経過と、これまでの手紙のやり取り
-        note_lines = [ln for ln in task_notes.strip().splitlines() if ln.strip()]
+        given = [task_notes] if isinstance(task_notes, str) else task_notes
+        note_lines = [ln for x in given if isinstance(x, str) for ln in x.strip().splitlines() if ln.strip()]
+        results = [x for x in given if isinstance(x, ToolNote)]
         groups = _split_history(history or [])
         kept_notes: list[str] = []
         kept_groups: list[list[dict[str, Any]]] = []
         if remaining is None:
             kept_notes, kept_groups = note_lines, groups
+            shown_results = [x.render() for x in results]
         else:
             notes_room = int(remaining * NOTES_SHARE)
             for ln in reversed(note_lines):
                 if _notes_cost([ln, *kept_notes]) > notes_room:
                     break
                 kept_notes.insert(0, ln)
-            left = remaining - _notes_cost(kept_notes)
+
+            def fits(texts: list[str]) -> bool:
+                return _notes_cost([*texts, *kept_notes]) <= remaining
+
+            if not fits([x.render()[0] for x in results]):  # 入りきらないときは、同じ結果は新しい方だけにする
+                results = [x for i, x in enumerate(results) if x not in results[i + 1:]]
+            shown_results = _fit_results(results, fits)
+            result_texts = [t for t, _ in shown_results]
+            left = remaining - _notes_cost([*result_texts, *kept_notes])
             for g in reversed(groups):
                 cost = messages_tokens(g)
                 if cost > left:
@@ -365,7 +458,7 @@ class ContextBuilder:
                 kept_groups.insert(0, g)
                 left -= cost
             for ln in reversed(note_lines[: len(note_lines) - len(kept_notes)]):
-                extra = _notes_cost([ln, *kept_notes]) - _notes_cost(kept_notes)
+                extra = _notes_cost([*result_texts, ln, *kept_notes]) - _notes_cost([*result_texts, *kept_notes])
                 if extra > left:
                     break
                 kept_notes.insert(0, ln)
@@ -375,10 +468,17 @@ class ContextBuilder:
         dropped_pairs = len(groups) - len(kept_groups)
         if dropped_notes:
             report_notes.append(f"タスクの経過を {dropped_notes} 行削った")
+        gone = len(results) - len(shown_results)
+        shown_chars = [0] * gone + [n for _, n in shown_results]
+        # 「書きました」のような短い結果を外しただけなら、読めなかったとは言わない
+        cut_results = [CutResult(x.label, n, x.total_chars) for x, n in zip(results, shown_chars)
+                       if n < x.total_chars and (n or x.total_chars >= MIN_RESULT_CHARS)]
+        for c in cut_results:
+            report_notes.append(f"道具の結果（{c.label}）を {c.total} 字から {c.shown} 字に切った")
         if dropped_pairs:
             report_notes.append(f"手紙のやり取りを {dropped_pairs} 組削った")
 
-        system = system_text(memo_lines, kept_notes, dropped_notes > 0)
+        system = system_text(memo_lines, [*(t for t, _ in shown_results), *kept_notes], dropped_notes + gone > 0)
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": system},
             *[m for g in kept_groups for m in g],
@@ -391,9 +491,10 @@ class ContextBuilder:
             memo_lines=memo_lines,
             estimated_tokens=messages_tokens(messages),
             budget=budget,
-            dropped_note_lines=dropped_notes,
+            dropped_note_lines=dropped_notes + gone,
             dropped_history_pairs=dropped_pairs,
             page_chars=page_chars,
             page_cut=page_cut,
+            cut_results=cut_results,
             notes=report_notes,
         )

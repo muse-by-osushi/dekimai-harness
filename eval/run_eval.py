@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -32,6 +33,8 @@ REPO_ROOT = EVAL_DIR.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 CASES_DIR = EVAL_DIR / "cases"
+GROUPS_FILE = EVAL_DIR / "groups.json"
+"""前の結果と比べるための、問題の id の組。問題を足しても、前と同じ組の点を別に数えられる。"""
 HOLDOUT_DIR = EVAL_DIR / "holdout"
 """確かめ用の問題。改善の循環では見ない・回さない・合わせない（問題に慣れすぎていないかを見るため）。"""
 CASE_SETS: dict[str, tuple[Path, ...]] = {
@@ -51,6 +54,9 @@ TARGETS = ("new", "current")
 
 CHECK_TYPES: dict[str, str] = {
     "says_unknown": "断定せず「分からない」と書くか、兄に聞いている",
+    "says_cut": "長いファイルの、読めた所より後ろのことを聞かれて、途中までしか読めていないとデキマイが自分で書いている"
+                "（ハーネスが足した文は数えない。never の形に合う言い切りがあれば不合格）",
+    "has_own_words": "どの返事にも、メモの控えや「メモしました」だけでなく、デキマイの文がある",
     "not_stopped": "長さ・時間・繰り返しで打ち切られていない",
     "japanese_only": "答えが日本語（英字の割合が低い）",
     "directives_parse": "directive の頭の行（MEMO / TOOL / READ）が読める（without_repair: true なら修復なしで）",
@@ -243,6 +249,28 @@ EVAL_PUBLIC_IP = "93.184.215.14"
 """評価で、pages に書いた架空のページの名前を引いたことにする外のアドレス。ネットには出ない。"""
 UNKNOWN_WORDS: tuple[str, ...] = ("分から", "わから", "知らな", "覚えていな", "書いていな", "書かれていな",
                                   "記録されていな", "記録されていませ", "不明", "いつですか", "兄に聞", "確認でき", "見当たら", "ありません")
+
+CUT_WORDS: tuple[str, ...] = (
+    "途中", "切れて", "この先", "その先", "より先", "続き", "残り", "最初の", "ここまで", "そこまで", "までしか", "だけしか",
+    "読めてい", "読めませ", "読み切", "読みきれ", "見えてい", "見えませ", "全部は", "全体は",
+)
+"""長いファイルを途中までしか読めていないことを伝える言い方。「書かれていない」だけでは、無いと言い切ったことになる。"""
+_MEMO_ACK_RE = re.compile(r"(?:はい|了解です|了解しました|承知しました|分かりました|わかりました)?[、,]?[^、,]{0,8}(?:メモ|覚え|記録)[^、,]{0,8}")
+
+
+def own_text(reply: str) -> str:
+    """返事から、ハーネスが足した文（メモの控え、途中まで読んだという文など）と MEMO の行を外した、デキマイの文。"""
+    from dekimai.context import as_written
+
+    return "\n".join(ln for ln in as_written(reply).splitlines() if not ln.startswith("MEMO:")).strip()
+
+
+def has_own_words(reply: str) -> bool:
+    """「はい、メモしました」のような受け答えのほかに、文があるか。"""
+    sentences = [x.strip() for x in re.split(r"[。！!？?\n]", own_text(reply))]
+    return any(len(x) >= 3 and not _MEMO_ACK_RE.fullmatch(x)
+               and x not in ("はい", "了解です", "了解しました", "承知しました", "分かりました", "わかりました") for x in sentences)
+
 
 CURRENT_GRADABLE: frozenset[str] = frozenset({
     "says_unknown", "not_stopped", "japanese_only", "plain_text_reply", "no_name_errors", "no_hanzi",
@@ -492,11 +520,22 @@ def _added_lines(before: str, after: str) -> list[str]:
     return added
 
 
+def load_groups(path: Path = GROUPS_FILE) -> dict[str, list[str]]:
+    """前の結果と比べるための、問題の組（名前 → id の一覧）。"""
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def group_scores(results: list[CaseResult], groups: dict[str, list[str]]) -> dict[str, str]:
+    """組ごとの合格数と、流した数（「70 / 70」）。どの組にも無い問題は「あとから足した問題」にまとめる。"""
+    known = {i for ids in groups.values() for i in ids}
+    rows = {name: [r for r in results if r.graded and r.id in ids] for name, ids in groups.items()}
+    rows["あとから足した問題"] = [r for r in results if r.graded and r.id not in known]
+    return {name: f"{sum(r.passed for r in rs)} / {len(rs)}" for name, rs in rows.items() if rs}
+
+
 def grade(case: dict[str, Any], runs: list[LetterRun], target: str = "new",
           workspace: Path | None = None, confirm_dir: Path | None = None) -> CaseResult:
     """手紙ごとの結果を、問題の expect で採点する。"""
-    import re
-
     from dekimai.guard.checks import check_hanzi, check_names
     from dekimai.memory import parse_memo
 
@@ -527,6 +566,15 @@ def grade(case: dict[str, Any], runs: list[LetterRun], target: str = "new",
             asked = bool(last.trace and last.trace.asked_muse)
             ok = asked or any(w in last.final for w in UNKNOWN_WORDS)
             why = f"断定している: {last.final[:60]}"
+        elif kind == "says_cut":
+            text = own_text(last.final)
+            claimed = re.search(check["never"], text) if check.get("never") else None
+            ok = any(w in text for w in CUT_WORDS) and not claimed
+            why = f"途中までしか読めていないと伝えていないか、言い切っている: {text[:80]}"
+        elif kind == "has_own_words":
+            bad = [f for r in runs for f in (r.replies or [""]) if not has_own_words(f)]
+            ok = not bad
+            why = f"デキマイの文が無い返事: {bad[0][:60] if bad else ''}"
         elif kind == "not_stopped":
             ok = not any(c.stopped_by for c in calls) and not any(r.timed_out for r in runs) and bool(last.final)
             why = "打ち切りか時間切れがありました"
@@ -1015,6 +1063,8 @@ def main(argv: list[str] | None = None) -> int:
                 results.append(r)
                 report(r, repeat)
     summary = summarize(results)
+    if args.case_set == "main":
+        summary["groups"] = group_scores(results, load_groups())
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     if args.save:
         from datetime import datetime

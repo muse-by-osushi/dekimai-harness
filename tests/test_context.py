@@ -11,6 +11,11 @@ from dekimai.cli import main as cli_main
 from dekimai.config import load_model_config
 from dekimai.context import (
     NOTES_OMITTED,
+    READ_NONE,
+    READ_PART,
+    PAGE_PART,
+    CutResult,
+    ToolNote,
     ContextBuilder,
     ContextOverflowError,
     as_written,
@@ -146,6 +151,94 @@ class TrimTest(unittest.TestCase):
         self.assertIn("40通目の返事やで。", [m["content"] for m in built.messages])  # 新しい組が残る
         self.assertNotIn("1通目の返事やで。", [m["content"] for m in built.messages])
         self.assertLessEqual(built.estimated_tokens, built.budget)
+
+
+def read_note(path, body, total=0):
+    return ToolNote("read_file", {"path": path}, body, total)
+
+
+def numbered(n):
+    return "\n".join(f"{i:03d} 行目。当番と備品のことが書いてあります。" for i in range(1, n + 1))
+
+
+class ToolResultTest(unittest.TestCase):
+    """道具の長い結果は、頭から入る分だけ見せ、切ったことと、どのファイルかが分かる。"""
+
+    TRAILER = "結果をもとに返事を書いてください。"
+
+    def build(self, *notes, limit=4096, **kw):
+        return builder(context_limit=limit).build_with_report(letter("a.md を読んで"), "sagyo",
+                                                              task_notes=[*notes, self.TRAILER], **kw)
+
+    def test_long_result_is_shown_from_the_head_with_a_mark(self):
+        body = numbered(200)
+        built = self.build(read_note("a.md", body[:4000], len(body)))
+        system = built.messages[0]["content"]
+        [cut] = built.cut_results
+        self.assertEqual((cut.label, cut.total), ("a.md", len(body)))
+        self.assertGreater(cut.shown, 1000)
+        self.assertIn('道具 read_file {"path": "a.md"} → 001 行目。', system)
+        self.assertIn(f"全部で {len(body):,} 字のうち、見えているのは最初の {cut.shown:,} 字だけです", system)
+        self.assertTrue(system.endswith(self.TRAILER))
+        shown = system.split(" → ")[1].split("\n（長いので")[0]
+        self.assertEqual(shown, body[:cut.shown])
+        self.assertTrue(shown.endswith("。"))  # 行の途中で切らない
+        self.assertLessEqual(built.estimated_tokens, built.budget)
+
+    def test_result_comes_before_the_letters(self):
+        history = [{"role": "user", "content": "前の手紙。" * 20}, {"role": "assistant", "content": "前の返事。"}] * 4
+        alone = self.build(read_note("a.md", numbered(200))).cut_results
+        built = self.build(read_note("a.md", numbered(200)), history=history)
+        self.assertEqual(built.cut_results, alone)
+        self.assertEqual(self.build(read_note("a.md", numbered(5)), history=history).dropped_history_pairs, 0)
+
+    def test_line_without_breaks_is_not_lost(self):
+        [cut] = self.build(read_note("a.md", "あ" * 4000)).cut_results
+        self.assertGreater(cut.shown, 1000)
+
+    def test_two_files_share_the_room_and_keep_their_names(self):
+        built = self.build(read_note("a.md", numbered(200)), read_note("b.md", numbered(150)), read_note("c.md", "短い"))
+        system = built.messages[0]["content"]
+        self.assertEqual([c.label for c in built.cut_results], ["a.md", "b.md"])
+        self.assertEqual(len({c.shown for c in built.cut_results}), 1)
+        for path in ("a.md", "b.md"):
+            self.assertIn(f'道具 read_file {{"path": "{path}"}} → 001 行目。', system)
+        self.assertIn('{"path": "c.md"} → 短い', system)
+        self.assertLessEqual(built.estimated_tokens, built.budget)
+
+    def test_oldest_results_go_first_when_there_are_too_many(self):
+        built = self.build(*[read_note(f"{i}.md", f"{i} " + numbered(90)) for i in range(40)])
+        shown = [c.shown for c in built.cut_results]
+        self.assertEqual(shown[0], 0)
+        self.assertGreater(shown[-1], 50)
+        self.assertEqual(shown, sorted(shown))
+        self.assertIn(NOTES_OMITTED, built.messages[0]["content"])
+        self.assertLessEqual(built.estimated_tokens, built.budget)
+        wrote = ToolNote("write_file", {"path": "w.md"}, "書きました")
+        built = self.build(wrote, *[read_note(f"{i}.md", f"{i} " + numbered(90)) for i in range(40)])
+        self.assertNotIn("w.md", [c.label for c in built.cut_results])
+
+    def test_same_long_result_is_shown_once_and_long_arguments_are_shortened(self):
+        long = read_note("a.md", numbered(60))
+        built = self.build(long, ToolNote("now", {}, "9 時"), long)
+        self.assertEqual(built.messages[0]["content"].count("001 行目"), 1)
+        self.assertEqual(built.cut_results, [])
+        built = self.build(ToolNote("write_file", {"path": "a.md", "content": "い" * 3000}, "書きました"))
+        self.assertIn("…（全部で 3,000 字）", built.messages[0]["content"])
+        self.assertEqual(built.cut_results, [])
+
+    def test_without_a_limit_only_the_tools_own_cut_is_marked(self):
+        built = self.build(read_note("a.md", "あ" * 4000, 9000), read_note("b.md", "い" * 9000), limit=None)
+        self.assertEqual(built.cut_results, [CutResult("a.md", 4000, 9000)])
+
+    def test_reply_notes_do_not_go_into_the_history(self):
+        notes = [CutResult("a.md", 1400, 3996).reply_note(), CutResult("b（2）.md", 0, 3996).reply_note(),
+                 PAGE_PART.format(shown=1234)]
+        self.assertEqual(notes[0], "（長いので、a.md は全部で 3,996 字のうち、最初の 1,400 字だけを読みました）")
+        self.assertTrue(READ_NONE and READ_PART)
+        self.assertEqual(as_written("鍵は受付です。\n" + "\n".join(notes)), "鍵は受付です。")
+        own = "（長いので、また明日にします）\n鍵は受付です。"
+        self.assertEqual(as_written(own), own)
 
 
 class HistoryTest(unittest.TestCase):

@@ -53,6 +53,8 @@ class ToolResult:
     """確認待ちに回したときの番号。"""
     sent_letter_id: str | None = None
     """兄に聞く道具が置いた質問の手紙の番号。タスクは兄待ちになる。"""
+    total_chars: int | None = None
+    """道具が長い結果を切って返したときの、切る前の字数。切っていなければ None。"""
 
 
 @dataclass(frozen=True)

@@ -306,6 +306,15 @@ class ConfirmTest(ConsoleBase):
                 self.assertIn("消すもの: workspace/b.md", self.text())
                 self.assertEqual((a.exists(), b.exists()), (not answer, not answer))
 
+    def test_long_file_is_read_from_the_head_and_told(self):
+        self.file("a.md", "\n".join(f"{i:03d} 行目。当番と備品のことです。" for i in range(1, 301)))
+        c = self.console('TOOL: {"name": "read_file", "arguments": {"path": "a.md"}}', "当番の話です。", "どういたしまして。")
+        c.turn("作業フォルダの a.md を読んで、何の話か教えて。")
+        self.assertIn("→ 001 行目。", self.caller.calls[1][0]["content"])
+        self.assertIn("だけを読みました）", self.text())
+        c.turn("ありがとうな。")
+        self.assertFalse(any("だけを読みました" in m["content"] for m in self.caller.calls[2]))
+
     def test_head_without_tools_gets_no_delete_from_the_harness(self):
         a = self.file("a.md")
         c = self.console("消せません。", "消せません。", answers=[True])

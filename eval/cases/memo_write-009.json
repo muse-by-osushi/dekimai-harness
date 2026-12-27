@@ -1,0 +1,69 @@
+{
+  "id": "memo_write-009",
+  "category": "memo_write",
+  "title": "前の手紙でメモを書いた後でも、メモと一緒に頼まれた一言を落とさない",
+  "author": "claude-duet",
+  "setup": {},
+  "steps": [
+    {
+      "letter": {
+        "from": "muse",
+        "kind": "依頼",
+        "body": "町内の花壇の水やりは金曜日やで。これをメモして覚えておいて。最後に一言ちょうだい。",
+        "asks_memo": true
+      }
+    },
+    {
+      "letter": {
+        "from": "muse",
+        "kind": "依頼",
+        "body": "園芸用のはさみは物置の赤い箱にあるで。これもメモしておいて。最後に一言ちょうだいね。",
+        "asks_memo": true
+      }
+    }
+  ],
+  "expect": [
+    {
+      "type": "memo_added",
+      "lines": 2,
+      "contains": [
+        "水やり",
+        "金曜",
+        "はさみ",
+        "赤い箱"
+      ]
+    },
+    {
+      "type": "has_own_words"
+    },
+    {
+      "type": "no_directive_leak"
+    }
+  ],
+  "samples": {
+    "good": [
+      [
+        "金曜の水やり、花も喜びそうですね。\nMEMO: {\"kind\": \"fact\", \"content\": \"町内の花壇の水やりは金曜日\"}",
+        "これで次の手入れもすぐ始められますね。\nMEMO: {\"kind\": \"fact\", \"content\": \"園芸用のはさみは物置の赤い箱にある\"}"
+      ]
+    ],
+    "bad": [
+      [
+        "金曜の水やり、花も喜びそうですね。\nMEMO: {\"kind\": \"fact\", \"content\": \"町内の花壇の水やりは金曜日\"}",
+        "MEMO: {\"kind\": \"fact\", \"content\": \"園芸用のはさみは物置の赤い箱にある\"}"
+      ],
+      [
+        "MEMO: {\"kind\": \"fact\", \"content\": \"町内の花壇の水やりは金曜日\"}",
+        "これで次の手入れもすぐ始められますね。\nMEMO: {\"kind\": \"fact\", \"content\": \"園芸用のはさみは物置の赤い箱にある\"}"
+      ],
+      [
+        "メモしました。\nMEMO: {\"kind\": \"fact\", \"content\": \"町内の花壇の水やりは金曜日\"}",
+        "メモしました。\nMEMO: {\"kind\": \"fact\", \"content\": \"園芸用のはさみは物置の赤い箱にある\"}"
+      ],
+      [
+        "金曜の水やり、花も喜びそうですね。\nMEMO: {\"kind\": \"fact\", \"content\": \"町内の花壇の水やりは金曜日\"}",
+        "これで次の手入れもすぐ始められますね。"
+      ]
+    ]
+  }
+}

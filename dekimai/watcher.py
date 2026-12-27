@@ -57,9 +57,11 @@ from dekimai.context import (
     MEMO_NOT_YET,
     MEMO_REFUSED,
     MEMO_SAVED,
+    PAGE_PART,
     SENDER_NOTE,
     ContextBuilder,
     ContextOverflowError,
+    ToolNote,
     history_from_letters,
 )
 from dekimai.guard.checks import (
@@ -587,8 +589,9 @@ class Watcher:
         runner = ToolRunner(ctx, self.confirm, max_rounds=s.max_tool_rounds)
         read_budget = LetterReadBudget()
         memo_allowed = (not s.memo_only_when_asked) or asks_memo(letter.body)
-        notes: list[str] = []
+        notes: list[ToolNote] = []
         extras: list[str] = []
+        part_notes: list[str] = []
         page: Page | None = None
         last_text = ""
         proposed: set[str] = set()
@@ -597,7 +600,7 @@ class Watcher:
         late_nudged = False
 
         for _ in range(s.max_tool_rounds + 2):
-            task_notes = "\n".join(notes + ([TOOL_NOTES_TRAILER] if notes and page is None else []))
+            task_notes = [*notes, *([TOOL_NOTES_TRAILER] if notes and page is None else [])]
             try:
                 built = self.builder.build_with_report(
                     letter, "sagyo", task_notes=task_notes, tools_text=tools_text, history=history, page=page
@@ -660,6 +663,9 @@ class Watcher:
                     trace.said_deletes = [f for f in files_said_to_delete(again.text, files) if f in both]
             if reply.text.strip():
                 last_text = reply.text.strip()
+                part_notes = [c.reply_note() for c in built.cut_results]
+                if page is not None and (built.page_cut or page.truncated):
+                    part_notes.append(PAGE_PART.format(shown=built.page_chars))
                 trace.final_evidence = list(reply.evidence)
                 trace.final_evidence_found = trace.calls[-1].evidence_found if trace.calls[-1].accepted else None
                 trace.final_memo_ids = list(built.memo_ids)
@@ -700,19 +706,21 @@ class Watcher:
                     return Outcome(reply.text.strip() or DELETE_STARTED, TaskState.DONE)
                 pending: list[str] = []
                 asked: str | None = None
+                logged: list[str] = []
                 for call in reply.tool_calls:
                     res = self._run_tool(runner, call, shown, reply.text)
                     trace.tool_calls.append({
                         "name": call.name, "arguments": call.arguments, "ok": res.ok,
                         "output": res.output, "error": res.error, "pending_confirm_id": res.pending_confirm_id,
                     })
-                    shown_result = res.output if res.ok else res.error
-                    notes.append(f"道具 {call.name} {json.dumps(call.arguments, ensure_ascii=False)} → {shown_result}")
+                    shown_result = str(res.output if res.ok else res.error)
+                    notes.append(ToolNote(call.name, call.arguments, shown_result, res.total_chars or 0))
+                    logged.append(f"道具 {call.name} {json.dumps(call.arguments, ensure_ascii=False)} → {shown_result}")
                     if res.pending_confirm_id:
                         pending.append(res.pending_confirm_id)
                     if res.sent_letter_id:
                         asked = res.sent_letter_id
-                self._append_notes(task.id, *notes[-len(reply.tool_calls):])
+                self._append_notes(task.id, *logged)
                 if asked:
                     trace.asked_muse = True
                     # 兄からの手紙なら、質問の手紙がそのまま返事になる
@@ -725,7 +733,8 @@ class Watcher:
                     return Outcome(head + CONFIRM_NOTE.format(ids=", ".join(pending)),
                                    TaskState.WAITING_CONFIRM, waiting_for=pending[0])
                 if runner.should_stop:
-                    return Outcome(last_text or TOOLS_STOPPED_ANSWER, TaskState.STOPPED)
+                    return Outcome("\n".join([last_text, *part_notes]) if last_text else TOOLS_STOPPED_ANSWER,
+                                   TaskState.STOPPED)
                 continue
 
             text = reply.text.replace(MEMO_NOT_YET, "").strip()
@@ -737,9 +746,9 @@ class Watcher:
             if (wants_new_memo(letter) and not ctx.read_happened and not extras and not _memo_backed(reply, letter, trace)
                     and not _SAYS_NOT_WRITTEN_RE.search(text)):
                 extras.append(MEMO_NOT_YET)
-            return Outcome("\n".join([text, *extras]), TaskState.DONE)
+            return Outcome("\n".join([text, *extras, *part_notes]), TaskState.DONE)
 
-        return Outcome(last_text or TOOLS_STOPPED_ANSWER, TaskState.STOPPED)
+        return Outcome("\n".join([last_text, *part_notes]) if last_text else TOOLS_STOPPED_ANSWER, TaskState.STOPPED)
 
     # ---------- 呼び出しと検査 ----------
 

@@ -19,7 +19,7 @@ def _run(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     if not path.is_file():
         return ToolResult(ok=False, error="ファイルがありません")
     text = path.read_text(encoding="utf-8", errors="replace")
-    return ToolResult(ok=True, output=text[:MAX_CHARS])
+    return ToolResult(ok=True, output=text[:MAX_CHARS], total_chars=len(text) if len(text) > MAX_CHARS else None)
 
 
 TOOL = Tool(
