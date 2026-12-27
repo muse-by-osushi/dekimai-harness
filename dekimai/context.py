@@ -73,7 +73,7 @@ MAX_ARGUMENT_CHARS = 200
 SENDER_LABELS: dict[str, str] = {"muse": "兄の Muse", "owner": "持ち主"}
 """手紙の差出人の呼び方。知らない差出人はそのまま書く。"""
 
-MEMO_HEADER = "## あなたのメモ\nメモに無いことは断定しません。"
+MEMO_HEADER = "## あなたのメモ\nメモにも、これまでの手紙にも無いことは断定しません。"
 NOTES_HEADER = "## このタスクの経過"
 NOTES_OMITTED = "（古い経過は省きました）"
 
