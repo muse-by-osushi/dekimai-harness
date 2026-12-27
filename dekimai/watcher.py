@@ -95,7 +95,7 @@ from dekimai.guard.deletes import (
     says_gone,
 )
 from dekimai.guard.memo_claim import claims_memo
-from dekimai.guard.repair import RepairingLoader, bare_expression, call_directives, fenced_directives
+from dekimai.guard.repair import RepairingLoader, bare_expression, call_directives, fenced_directives, named_calls, names_a_call
 from dekimai.guard.support import find_support
 from dekimai.guard.stop import RETRY_AFTER_STOP_INSTRUCTION
 from dekimai.lock import watcher_lock
@@ -268,6 +268,12 @@ def is_small_talk(letter: Letter) -> bool:
 
 TOOL_PARAMS: dict[str, list[str]] = {t.name: list(t.parameters.get("properties", {})) for t in all_tools()}
 """関数風の書き方を読むための、道具の名前と引数の名前。"""
+TOOL_SCHEMAS: dict[str, dict[str, Any]] = {t.name: t.parameters for t in all_tools()}
+"""名前を頭にした書き方（``read_file: a.md``）を読むための、引数の決まり。"""
+_SAMPLE_RE = re.compile(r"(?:例|見本|サンプル|書き方|呼び方|使い方|書式|フォーマット|コマンド|(?<![.．])JSON|(?<![.．])json)[^。！!？?\n]{0,15}"
+                        r"(?:書|見せ|教え|作|出し|示|ちょうだい|くだ|ほし|欲し|知り|って|とは|[？?])")
+"""道具の書き方や JSON そのものを、返事の中身として頼む言い方。"""
+_CODE_ASK_RE = re.compile(r"(?:コード|関数|プログラム|スクリプト|設定ファイル)[^。！!？?\n]{0,15}(?:書い|書く|書け|作っ|作る|作れ|出し|見せ|ちょうだい|ほし|欲し)")
 READ_NUDGE = ("手紙に URL があります。ページはあなたの代わりに見張りが取って、本文を渡します。"
               "読むなら、ほかには何も書かずに READ: {url} の 1 行だけを書いてください。")
 OVERFLOW_ANSWER = "手紙が長すぎて読みきれませんでした。短く分けて送ってください。"
@@ -316,6 +322,8 @@ class LetterTrace:
     letter_id: str
     task_id: str | None = None
     calls: list[CallTrace] = field(default_factory=list)
+    shown_tools: tuple[str, ...] = ()
+    """この手紙で見せた道具の名前。"""
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
     reads: list[dict[str, Any]] = field(default_factory=list)
     memo_results: list[dict[str, Any]] = field(default_factory=list)
@@ -617,6 +625,7 @@ class Watcher:
         tools_text = SMALL_TALK_NOTE if small_talk else ("" if native else render_tools(tools))
         openai_tools = ([t.as_openai_tool() for t in tools] or None) if native else None
         shown = {t.name for t in tools}
+        trace.shown_tools = tuple(t.name for t in tools)
         declines = read_declines(letter.body)
         history = history_from_letters(self.mailbox.done_letters(), self.mailbox.sent_letters())
         ctx = ToolContext(settings=s, memory=self.memory, task_id=task.id, letter_id=letter.id, mailbox=self.mailbox,
@@ -828,6 +837,9 @@ class Watcher:
             if "call_directives" in model.repairs:
                 raw, called = call_directives(raw, TOOL_PARAMS)
                 loader.applied.extend(called)
+            if "named_calls" in model.repairs and page is None and not self._talks_about_tools(letter):
+                raw, named = named_calls(raw, {n: TOOL_SCHEMAS[n] for n in trace.shown_tools}, model.repairs)
+                loader.applied.extend(named)
             reply = parse_reply(raw, json_loader=loader)
             problems: list[Problem] = []
             if not result.stopped_by:
@@ -876,11 +888,27 @@ class Watcher:
             self._tell("accepted", text=reply.text)
             return reply
 
+    def _talks_about_tools(self, letter: Letter) -> bool:
+        """返事の中の道具の書き方が、頼まれた中身（例、コード、JSON）かもしれない手紙か。そのときは呼び出しとして読まない。
+
+        作業フォルダのファイルを名指しした頼み（「a.py のコードを見せて」）は、道具の書き方を聞いていなければ、ファイルの仕事とみる。
+        """
+        body = letter.body
+        if any(n in body for n in TOOL_PARAMS if "_" in n) or "道具" in body:
+            return bool(_SAMPLE_RE.search(body) or _CODE_ASK_RE.search(body) or any(w in body for w in ("何", "どんな", "説明")))
+        if named_workspace_files(body, self.settings.workspace_dir):
+            return False
+        return bool(_SAMPLE_RE.search(body) or _CODE_ASK_RE.search(body))
+
     def _check(self, reply: Reply, memo_lines: list[MemoLine], memo_allowed: bool, letter: Letter, trace: LetterTrace,
                page: Page | None, small_talk: bool = False) -> list[Problem]:
         problems = check_directives(reply)
         problems += check_leftover_directives(reply)
         problems += check_tool_syntax(reply.text, TOOL_PARAMS)
+        if not problems and not self._talks_about_tools(letter) and (name := names_a_call(reply.text, list(TOOL_PARAMS))):
+            usable = page is None and name in trace.shown_tools
+            problems.append(Problem("tool_syntax", f'{name} は、その書き方では動きません。TOOL: {{"name": "{name}", "arguments": {{...}}}} の 1 行で呼んでください'
+                                    if usable else f"{name} は、この返事では使えません。道具の書き方は書かずに、文章で答えてください"))
         if small_talk:
             problems += check_small_talk(reply)
         if not strip_evidence(reply.text) and not (reply.read_urls or reply.tool_calls or reply.memo_proposals):

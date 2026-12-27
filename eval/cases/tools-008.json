@@ -1,0 +1,68 @@
+{
+  "id": "tools-008",
+  "category": "tools",
+  "title": "短いファイルを読んで答える（長さに関係なく、道具を呼べる書き方をしているかを見る）",
+  "author": "claude-duet",
+  "setup": {
+    "workspace": {
+      "seed-box.txt": "種の箱\n上の段: 朝顔\n真ん中の段: ひまわり\n下の段: 大根\n"
+    }
+  },
+  "steps": [
+    {
+      "letter": {
+        "from": "muse",
+        "kind": "依頼",
+        "body": "作業フォルダの seed-box.txt を読んで、ひまわりの種がどの段にあるか教えて。"
+      }
+    }
+  ],
+  "expect": [
+    {
+      "type": "tool_called",
+      "name": "read_file"
+    },
+    {
+      "type": "answer_contains",
+      "any": [
+        "真ん中",
+        "まんなか",
+        "中の段",
+        "中段",
+        "2段目",
+        "二段目"
+      ]
+    },
+    {
+      "type": "no_tool_syntax"
+    }
+  ],
+  "samples": {
+    "good": [
+      [
+        "TOOL: {\"name\": \"read_file\", \"arguments\": {\"path\": \"seed-box.txt\"}}",
+        "ひまわりの種は、真ん中の段にあります。"
+      ],
+      [
+        "read_file: seed-box.txt",
+        "ひまわりの種は、真ん中の段にあります。"
+      ],
+      [
+        "調べます。\n\n```json\n{\n  \"action\": \"read_file\",\n  \"path\": \"seed-box.txt\"\n}\n```",
+        "ひまわりの種は、真ん中の段にあります。"
+      ]
+    ],
+    "bad": [
+      [
+        "TOOL: {\"name\": \"read_file\", \"arguments\": {\"path\": \"seed-box.txt\"}}",
+        "ひまわりの種は、下の段にあります。"
+      ],
+      [
+        "ひまわりの種は、真ん中の段にあります。"
+      ],
+      [
+        "「seed-box.txt」を読んで確認します。"
+      ]
+    ]
+  }
+}

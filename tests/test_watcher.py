@@ -1839,5 +1839,73 @@ class CompareTest(unittest.TestCase):
         self.assertIn(("chats_back", True), r.checks)
 
 
+class NamedToolCallTest(WatcherTestBase):
+    """``read_file: a.md`` や ```` ```json {"action": "read_file", …} ``` ```` と書かれた呼び出しを、道具として動かす。"""
+
+    ASK = "作業フォルダの club-guide.txt を読んで、部室の鍵がどこにあるか教えて。"
+    # 2026-12-27 に Mac で、本物のデキマイが書いた返事そのまま
+    MAC_1 = 'MEMO: {"kind": "promise", "content": "club-guide.txt の内容を確認して、部室の鍵の場所を特定する", "when": "2024-12-18"}'
+    MAC_2 = "read_file: club-guide.txt"
+    JSON = '調べます。\n\n```json\n{\n  "action": "%s",\n  "path": "club-guide.txt"\n}\n```'
+
+    def setUp(self):
+        super().setUp()
+        self.settings.workspace_dir.mkdir(parents=True, exist_ok=True)
+        self.file = self.settings.workspace_dir / "club-guide.txt"
+        self.file.write_text("部室の鍵は、管理人室の青い棚にあります。", encoding="utf-8")
+
+    def run_one(self, body, *replies, sender="muse"):
+        w = self.watcher(FakeCaller(*replies))
+        letter = self.post(body, sender=sender)
+        w.run_once()
+        return w, self.replies_to(letter.id)[0].body
+
+    def test_replies_from_the_mac_open_the_file(self):
+        w, body = self.run_one(self.ASK, self.MAC_1, self.MAC_2, "鍵は、管理人室の青い棚にあります。")
+        self.assertEqual([(c["name"], c["ok"]) for c in w.traces[-1].tool_calls], [("read_file", True)])
+        self.assertEqual(body.strip(), "鍵は、管理人室の青い棚にあります。")
+
+    def test_json_is_read_at_the_first_reply(self):
+        w, body = self.run_one(self.ASK, self.JSON % "read_file", "鍵は、管理人室の青い棚にあります。")
+        self.assertEqual([c["name"] for c in w.traces[-1].tool_calls], ["read_file"])
+        self.assertIn("named_calls", w.traces[-1].calls[0].repairs)
+        self.assertNotIn("read_file", body)
+
+    def test_delete_still_waits_for_the_owner(self):
+        for reply in ("delete_file: club-guide.txt", self.JSON % "delete_file"):
+            w, body = self.run_one("作業フォルダの club-guide.txt を消して。", reply)
+            self.assertTrue(self.file.exists(), reply)
+            self.assertTrue(w.confirm.pending(), reply)
+            self.assertNotIn("delete_file", body)
+
+    def test_examples_asked_for_are_not_run(self):
+        sample = '例です。\n\n```json\n{"action": "read_file", "path": "club-guide.txt"}\n```'
+        for ask in ("club-guide.txt を読む read_file の呼び方の例を JSON で見せて。", "JSON の例を 1 つ書いて。", "あなたの道具の書き方を教えて。"):
+            w, body = self.run_one(ask, sample, sample, sample)
+            self.assertEqual(w.traces[-1].tool_calls, [], ask)
+
+    def test_example_is_kept_in_the_reply(self):
+        sample = '例です。\n\n```json\n{"action": "read_file", "path": "a.md"}\n```'
+        _, body = self.run_one("JSON の例を 1 つ書いて。", sample)
+        self.assertIn('"action": "read_file"', body)
+
+    def test_unreadable_form_is_sent_back_and_does_not_leak(self):
+        w, body = self.run_one(self.ASK, '見ます。\n{"action": "read_file"}', "read_file: club-guide.txt", "青い棚です。")
+        self.assertEqual(w.traces[-1].calls[0].problems, ["tool_syntax"])
+        self.assertEqual([c["name"] for c in w.traces[-1].tool_calls], ["read_file"])
+        self.assertNotIn("read_file", body)
+
+    def test_page_turn_never_uses_tools(self):
+        from dekimai.schema import parse_reply
+        from dekimai.watcher import LetterTrace
+
+        w = self.watcher(FakeCaller())
+        reply = parse_reply('{"action": "read_file", "path": "club-guide.txt"}')
+        trace = LetterTrace("x", shown_tools=("read_file",))
+        letter = self.post("https://example.com/a を読んで、club-guide.txt と比べて。")
+        problems = w._check(reply, [], True, letter, trace, page=object())
+        self.assertIn("この返事では使えません", " ".join(p.message for p in problems if p.check == "tool_syntax"))
+
+
 if __name__ == "__main__":
     unittest.main()

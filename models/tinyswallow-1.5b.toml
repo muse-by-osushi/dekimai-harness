@@ -11,7 +11,7 @@ console_tools = false          # 評価の権限の分類が 100% になるま�
 context_limit = 4096           # モデルの設定上は 32,768 まで。Mac の Ollama の既定（4k）に合わせる
 # reasoning_effort は書かない（思考の切り替えが無いモデル）
 tool_calls = "in_reply_json"
-repairs = ["fenced_directives", "call_directives", "fullwidth_quotes", "strip_prose", "trailing_comma", "json_repair", "name_dictionary", "hanzi_check"]
+repairs = ["fenced_directives", "call_directives", "named_calls", "fullwidth_quotes", "strip_prose", "trailing_comma", "json_repair", "name_dictionary", "hanzi_check"]
 max_tools_shown = 5
 keep_alive = "5m"
 

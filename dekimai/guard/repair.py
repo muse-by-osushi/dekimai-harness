@@ -402,3 +402,141 @@ def bare_expression(text: str) -> str | None:
             if best is None or len(expr) > len(best):
                 best = expr
     return best
+
+
+# ---------- 道具の名前で書かれた呼び出し（read_file: a.md、{"action": "read_file", …}）を TOOL の行に直す ----------
+
+_NAME_KEYS = ("name", "action", "tool", "tool_name", "function")
+_ARGUMENT_KEYS = ("arguments", "args", "parameters", "params", "input", "action_input")
+_FILE_PATH_RE = re.compile(r"[^\s、。，,「」『』（）()<>{}\"'`*:：]+\.[A-Za-z0-9]{1,8}")
+_NAMED_FENCE_RE = re.compile(r"```[a-zA-Z]*[ \t]*\n(?P<json>.*?)(?:\n?```|\Z)", re.DOTALL)
+_JSON_BLOCK_RE = re.compile(r"^(?P<indent>[ \t]*)(?:TOOL[ \t]*[:：][ \t]*)?(?P<json>\{[ \t]*\n(?s:.*?)^(?P=indent)\}|\{[^\n]*\}|\[[^\n]*\])[ \t]*$",
+                            re.MULTILINE)
+_PAIRED = (("「", "」"), ('"', '"'), ("'", "'"), ("“", "”"), ("`", "`"))
+
+
+def _bare_argument(name: str, param: str, text: str) -> str | None:
+    """``read_file: a.md`` の右側を、ただ 1 つの引数として読む。説明の文（「ファイルを読む」）なら None。
+
+    ファイルの場所と計算の式だけを読む。質問や検索の言葉は、説明の文と見分けられないので読まない。
+    """
+    text = re.sub(rf"^[`* \t]*{re.escape(param)}[`* \t]*[=:：＝]", "", text).strip(" \t`*")
+    for left, right in _PAIRED:
+        if len(text) > 2 and text.startswith(left) and text.endswith(right):
+            text = text[1:-1].strip()
+    if param == "path":
+        return text if _FILE_PATH_RE.fullmatch(text) else None
+    if param == "expression":
+        return bare_expression(text)
+    return None
+
+
+def _is_written_right(line: str) -> bool:
+    """決まりどおりの ``TOOL: {"name": …, "arguments": {…}}`` の行。直さずにそのまま渡す。"""
+    m = re.match(r"^\s*TOOL\s*[:：]\s*(\{.*\})\s*$", line)
+    obj = _try_parse(m.group(1)) if m else None
+    return bool(obj) and isinstance(obj.get("name"), str) and isinstance(obj.get("arguments") or {}, dict)
+
+
+def _named_call(obj: Any, tools: dict[str, dict[str, Any]]) -> tuple[str, dict[str, Any]] | None:
+    """JSON 1 つを、道具の名前と引数として読む。見せた道具で、要る引数がそろっているときだけ。"""
+    if not isinstance(obj, dict):
+        return None
+    name = next((obj[k] for k in _NAME_KEYS if isinstance(obj.get(k), str) and obj[k] in tools), None)
+    if name is not None:
+        inner = next((obj[k] for k in _ARGUMENT_KEYS if k in obj), None)
+        given = inner if isinstance(inner, dict) else obj
+    elif len(obj) == 1 and next(iter(obj)) in tools:  # {"read_file": {"path": "a.md"}}
+        name, given = next(iter(obj.items()))
+    else:
+        return None
+    params = list(tools[name].get("properties", {}))
+    if isinstance(given, str) and len(params) == 1:
+        given = {params[0]: given}
+    if not isinstance(given, dict):
+        return None
+    args = {k: v for k, v in given.items() if k in params}
+    if any(not str(args.get(k) or "").strip() for k in tools[name].get("required", [])):
+        return None
+    return name, args
+
+
+def named_calls(raw: str, tools: dict[str, dict[str, Any]], steps: tuple[str, ...] | list[str] = ()) -> tuple[str, list[str]]:
+    """道具の名前を頭にした行や、名前の入った JSON を、TOOL の行に直す。
+
+    2026-12-27 に Mac で、qwen3.5:4b は ``TOOL: {...}`` の代わりに ``read_file: club-guide.txt`` や
+    ```json {"action": "read_file", "path": "parts-list.txt"} ``` と書いた。どちらも道具が動かず、書き方がそのまま返事になった。
+    ``tools`` は今回見せた道具の名前と引数の決まり（``Tool.parameters``）。行の全部がこの形で、引数がはっきり読めるものだけを
+    直し、読めないものは残す（検査で差し戻す）。返り値は（直した出力、かけた修復の名前）。
+    """
+    if not tools:
+        return raw, []
+    changed = False
+
+    def to_lines(body: str) -> list[str] | None:
+        try:
+            value = json.loads(body.strip())
+        except ValueError:
+            value = repair_json(body.strip(), steps).parsed
+        value = _readable(value)
+        calls = [_named_call(x, tools) for x in (value if isinstance(value, list) else [value])]
+        if not calls or any(c is None for c in calls):
+            return None
+        return ["TOOL: " + json.dumps({"name": c[0], "arguments": c[1]}, ensure_ascii=False) for c in calls if c]
+
+    def replace_json(m: re.Match[str]) -> str:
+        nonlocal changed
+        if m.re is _JSON_BLOCK_RE and _is_written_right(m.group(0)):
+            return m.group(0)
+        lines = to_lines(m["json"])
+        if lines is None:
+            lines = named_lines(m["json"].splitlines()) if m.re is _NAMED_FENCE_RE else None
+        if lines is None:
+            return m.group(0)
+        changed = changed or "\n".join(lines) != m.group(0).strip()
+        return "\n".join(lines)
+
+    names = "|".join(re.escape(n) for n in sorted(tools, key=len, reverse=True))
+    line_re = re.compile(rf"^[ \t]*(?:[-・*][ \t]+)?(?:TOOL[ \t]*[:：][ \t]*)?[`*\"]*({names})[`*\"]*[ \t]*(?:[:：][ \t]*|[ \t]+)(\S.*)$")
+
+    def named_line(line: str) -> str | None:
+        m = line_re.match(line)
+        if not m:
+            return None
+        name, rest = m.group(1), m.group(2).strip()
+        if rest.strip("`* ").startswith("{"):
+            parsed = repair_json(rest.strip("`* "), steps).parsed
+            call = _named_call({"name": name, "arguments": parsed}, tools) if parsed else None
+        else:
+            params = list(tools[name].get("properties", {}))
+            value = _bare_argument(name, params[0], rest) if len(params) == 1 else None
+            call = (name, {params[0]: value}) if value else None
+        return "TOOL: " + json.dumps({"name": call[0], "arguments": call[1]}, ensure_ascii=False) if call else None
+
+    def named_lines(lines: list[str]) -> list[str] | None:
+        """コードの囲みの中が、全部この形の行のときだけ読む。"""
+        found = [named_line(x) for x in lines if x.strip()]
+        return [x for x in found if x] if found and all(found) else None
+
+    text = _NAMED_FENCE_RE.sub(replace_json, raw)
+    pieces = re.split(r"(```.*?(?:```|\Z))", text, flags=re.DOTALL)  # 残った囲みはコードなので、中は見ない
+    for i in range(0, len(pieces), 2):
+        piece = _JSON_BLOCK_RE.sub(replace_json, pieces[i])
+        out = []
+        for line in piece.split("\n"):
+            fixed = named_line(line)
+            changed = changed or fixed not in (None, line)
+            out.append(line if fixed is None else fixed)
+        pieces[i] = "\n".join(out)
+    return ("".join(pieces), ["named_calls"]) if changed else (raw, [])
+
+
+def names_a_call(text: str, names: list[str]) -> str | None:
+    """文章に、道具を呼ぼうとした書き方（``read_file: …`` の行、名前の入った JSON）が残っていれば、その道具の名前。"""
+    if not names:
+        return None
+    any_name = "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
+    keys = "|".join(_NAME_KEYS)
+    m = re.search(rf"\"(?:{keys})\"\s*:\s*\"({any_name})\"|\{{\s*\"({any_name})\"\s*:|^[ \t]*[`*]*({any_name})[`*]*[ \t]*[:：][ \t]*"
+                  r"[`*\"']*(?:[^\s、。]+\.[A-Za-z0-9]{1,8}[`*\"']*[ \t]*$|\{)", text, re.MULTILINE)
+    return next(g for g in m.groups() if g) if m else None

@@ -35,6 +35,70 @@ class RepairTest(unittest.TestCase):
         self.assertEqual(got["arguments"], {"path": "a\ufffd.md", "list": ["\ufffd", "\U0001f600"]})  # 絵文字はそのまま
 
 
+class NamedCallsTest(unittest.TestCase):
+    """道具の名前で書かれた呼び出し（``read_file: a.md``、``{"action": "read_file", …}``）を TOOL の行に直す。"""
+
+    # 2026-12-27 に Mac で、本物のデキマイ（qwen3.5:4b）が書いた返事そのまま
+    MAC_LINE = "read_file: club-guide.txt"
+    MAC_JSON_1 = ("了解しました。まず、作業フォルダにある `parts-list.txt` ファイルの内容を確認します。その中から 214 番の部品がどこに置かれているかを探して回答いたします。"
+                  '\n\n```json\n{\n  "action": "read_file",\n  "path": "parts-list.txt"\n}\n```')
+    MAC_JSON_2 = ("了解しました。まず `parts-list.txt` ファイルの内容を確認し、214 番の部品の置き場所を探します。その上で回答いたします。"
+                  '\n\n```json\n{\n  "action": "read_file",\n  "path": "parts-list.txt"\n}\n```')
+
+    def convert(self, raw, *names):
+        from dekimai.guard.repair import named_calls
+        from dekimai.watcher import TOOL_SCHEMAS
+
+        names = names or ("read_file", "write_file", "delete_file", "calc", "ask_muse", "memo_search", "now")
+        return named_calls(raw, {n: TOOL_SCHEMAS[n] for n in names}, ("strip_prose", "trailing_comma"))
+
+    def calls(self, raw, *names):
+        from dekimai.schema import parse_reply
+
+        reply = parse_reply(self.convert(raw, *names)[0])
+        self.assertEqual(reply.errors, [], raw)
+        return reply.text, [(c.name, c.arguments) for c in reply.tool_calls]
+
+    def test_replies_from_the_mac(self):
+        self.assertEqual(self.calls(self.MAC_LINE), ("", [("read_file", {"path": "club-guide.txt"})]))
+        for raw in (self.MAC_JSON_1, self.MAC_JSON_2):
+            text, calls = self.calls(raw)
+            self.assertEqual(calls, [("read_file", {"path": "parts-list.txt"})])
+            self.assertEqual(text, raw.split("\n\n")[0])
+
+    def test_close_variants(self):
+        fence = "```"
+        for raw in ("read_file：「a.md」", "- `read_file`: `a.md`", "**read_file**: a.md", "read_file a.md", "TOOL: read_file a.md",
+                    "TOOL: read_file: a.md", "`read_file: a.md`", 'read_file: path="a.md"', 'read_file: {"path": "a.md"}',
+                    '{"tool": "read_file", "args": {"path": "a.md"}}', 'TOOL: {"action": "read_file", "path": "a.md"}',
+                    '{\n  "tool": "read_file",\n  "arguments": {\n    "path": "a.md"\n  }\n}',
+                    '{"read_file": {"path": "a.md"}}', '{"read_file": "a.md"}', f"{fence}\nread_file: a.md\n{fence}",
+                    f'{fence}json\n{{"action": "read_file", "path": "a.md"}}', f'{fence}json\n{{"action": "read_file", "path": "a.md",}}\n{fence}'):
+            self.assertEqual(self.calls(raw), ("", [("read_file", {"path": "a.md"})]), raw)
+
+    def test_other_tools(self):
+        self.assertEqual(self.calls("calc: 2400 * 0.85")[1], [("calc", {"expression": "2400 * 0.85"})])
+        self.assertEqual(self.calls('{"action": "write_file", "path": "a.md", "content": "牛乳"}')[1],
+                         [("write_file", {"path": "a.md", "content": "牛乳"})])
+        self.assertEqual(self.calls('{"action": "now"}')[1], [("now", {})])
+
+    def test_only_tools_shown_this_time(self):
+        for raw in (self.MAC_LINE, self.MAC_JSON_1, "delete_file: a.md"):
+            self.assertEqual(self.convert(raw, "calc"), (raw, []), raw)
+
+    def test_leaves_what_cannot_be_read_clearly(self):
+        for raw in ("read_file: ファイルを読む", "read_file はファイルを読む道具です。", "- read_file: 作業フォルダの中のファイルを読む（例: a.md）",
+                    "calc: 計算をする", "まず read_file: a.md を呼びます。", '{"action": "read_file"}', '{"action": "read_file", "path": ""}',
+                    '{"path": "a.md"}', '{"name": "太郎", "path": "a.md"}', "```python\ndef read_file(path):\n    return open(path)\n```",
+                    "memo_search: 約束", "```\nread_file: a.md\nこの行が読む行です\n```"):
+            self.assertEqual(self.convert(raw), (raw, []), raw)
+
+    def test_right_tool_line_is_untouched(self):
+        for raw in ('TOOL: {"name": "read_file", "arguments": {"path": "a.md"}}', 'TOOL: {"name": "now"}',
+                    'TOOL: {"name": "read_file", "arguments": {}}'):
+            self.assertEqual(self.convert(raw), (raw, []), raw)
+
+
 if __name__ == "__main__":
     unittest.main()
 
