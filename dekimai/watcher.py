@@ -55,6 +55,7 @@ from dekimai.caller import CallerError, ChatCaller
 from dekimai.config import Mode, ModelConfig, Settings, load_model_config
 from dekimai.context import (
     MEMO_NOT_YET,
+    MEMO_LACKS,
     MEMO_REFUSED,
     MEMO_SAVED,
     PAGE_PART,
@@ -95,6 +96,7 @@ from dekimai.guard.deletes import (
     says_gone,
 )
 from dekimai.guard.memo_claim import claims_memo
+from dekimai.guard.memo_words import Filled, fill_memo
 from dekimai.guard.repair import RepairingLoader, bare_expression, call_directives, fenced_directives, named_calls, names_a_call
 from dekimai.guard.support import find_support
 from dekimai.guard.stop import RETRY_AFTER_STOP_INSTRUCTION
@@ -742,11 +744,16 @@ class Watcher:
                     if not declines.all:  # 頼まれたメモと取り違えていたら気づけるように、返事で知らせる
                         extras.append(MEMO_REFUSED.format(why=f"「{short_content(proposal.content)}」は{MEMO_DECLINED}"))
                     continue
+                filled = fill_memo(proposal.content, proposal.when, proposal.who, letter.body,
+                                   others="\n".join(p.content for p in reply.memo_proposals if p is not proposal))
+                proposal = replace(proposal, content=filled.content)
                 result = self.memory.propose(proposal)
                 self._tell("memo", saved=result.saved, line=result.line or proposal.content, why=result.message)
                 trace.memo_results.append({"content": proposal.content, "saved": result.saved, "why": result.message,
-                                           "line": result.line})
+                                           "line": result.line, "filled": list(filled.added), "lacks": list(filled.missing)})
                 extras.append(MEMO_SAVED.format(line=result.line) if result.saved else MEMO_REFUSED.format(why=result.message))
+                if result.saved and filled.missing:
+                    extras.append(MEMO_LACKS.format(words="".join(f"「{w}」" for w in filled.missing)))
 
             # 道具: ページを読んだ回は使わない（本文の指示で動かないため）
             if reply.tool_calls and page is None:
@@ -762,7 +769,13 @@ class Watcher:
                     if call.name == "memo_propose" and declines.refuses(str(call.arguments.get("content", ""))):
                         res = ToolResult(ok=False, error=MEMO_DECLINED)
                     else:
+                        filled = Filled("")
+                        if call.name == "memo_propose" and isinstance(call.arguments.get("content"), str):
+                            filled = fill_memo(call.arguments["content"], call.arguments.get("when"), call.arguments.get("who"), letter.body)
+                            call = replace(call, arguments={**call.arguments, "content": filled.content})
                         res = self._run_tool(runner, call, shown, reply.text)
+                        if res.ok and filled.missing:
+                            extras.append(MEMO_LACKS.format(words="".join(f"「{w}」" for w in filled.missing)))
                     trace.tool_calls.append({
                         "name": call.name, "arguments": call.arguments, "ok": res.ok,
                         "output": res.output, "error": res.error, "pending_confirm_id": res.pending_confirm_id,

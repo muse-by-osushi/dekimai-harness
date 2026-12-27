@@ -117,6 +117,8 @@ def render_letter(letter: Letter) -> str:
 
 MEMO_SAVED = "（メモに書きました: {line}）"
 MEMO_REFUSED = "（メモには書きませんでした: {why}）"
+MEMO_LACKS = "（メモに入っていない言葉があります: {words}）"
+"""手紙にはあるのに、保存したメモに無い言葉。足すと意味が変わるかもしれないので、知らせるだけにする。"""
 MEMO_NOT_YET = "（メモにはまだ書いていません）"
 """メモを頼まれたのに 1 行も書かずに終わるとき、ハーネスが返事に足す文。「メモします。いつですか？」だけだと、書いたように読める。"""
 SENDER_NOTE = "（注記: {note}）"
@@ -135,7 +137,7 @@ def _note_re(note: str) -> re.Pattern[str]:
     return re.compile(rf"^{re.escape(head)}" + (r"(.+?)）" if rest else "") + r"[ \t]*(?:\n|\Z)", re.M | re.S)
 
 
-_SAVED_NOTE_RE, _REFUSED_NOTE_RE, _NOT_YET_RE = map(_note_re, (MEMO_SAVED, MEMO_REFUSED, MEMO_NOT_YET))
+_SAVED_NOTE_RE, _REFUSED_NOTE_RE, _LACKS_RE, _NOT_YET_RE = map(_note_re, (MEMO_SAVED, MEMO_REFUSED, MEMO_LACKS, MEMO_NOT_YET))
 _SENDER_NOTE_RE = re.compile(r"\A（注記: [^\n]*）\n")
 _READ_PART_RE = re.compile(r"^（長いので、[^\n]*(?:最初の [\d,]+ 字だけを読みました|読めませんでした)）[ \t]*(?:\n|\Z)", re.M)
 
@@ -162,7 +164,7 @@ def as_written(body: str, memo: tuple[str, ...] = ()) -> str:
     proposals = [parse_saved(x) for x in memo if one_line(x) not in in_body]
     lines = [memo_directive(p) for p in proposals if p]
     text = _SENDER_NOTE_RE.sub("", body)
-    for pattern, to in ((_SAVED_NOTE_RE, back), (_REFUSED_NOTE_RE, ""), (_NOT_YET_RE, ""), (_READ_PART_RE, "")):
+    for pattern, to in ((_SAVED_NOTE_RE, back), (_REFUSED_NOTE_RE, ""), (_LACKS_RE, ""), (_NOT_YET_RE, ""), (_READ_PART_RE, "")):
         text = pattern.sub(to, text)
     text = "\n".join([text.strip(), *lines])
     if not text.strip() and ALREADY_IN_MEMO in refused:
