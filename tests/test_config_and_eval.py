@@ -72,7 +72,7 @@ class EvalCasesTest(unittest.TestCase):
         sys.modules[spec.name] = run_eval
         spec.loader.exec_module(run_eval)
         main, holdout = run_eval.load_set("main"), run_eval.load_set("holdout")
-        self.assertEqual(len(holdout), 6)
+        self.assertGreaterEqual(len(holdout), 5)  # 12-27 に 1 問を cases/ へ移した。代わりは Mac にだけ置く
         self.assertEqual([e for c in holdout for e in run_eval.validate_case(c)], [])
         self.assertTrue(all(c["id"].startswith("holdout-") for c in holdout))
         self.assertFalse({c["id"] for c in main} & {c["id"] for c in holdout})  # 既定（main）には入らない

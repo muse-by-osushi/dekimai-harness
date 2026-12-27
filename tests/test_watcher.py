@@ -1304,6 +1304,8 @@ class EvalRunTest(unittest.TestCase):
         good = self.run_case("memory-006", "月曜です。", "1月9日です。")
         self.assertTrue(good.passed, good.failures)
         self.assertTrue(self.run_case("memory-007", "水曜です。").passed)
+        self.assertTrue(self.run_case("memory-008", "ユイさんと水族館です [m2]。").passed)
+        self.assertFalse(self.run_case("memory-008", "ミナトさんとボウリングです [m3]。").passed)
         self.assertEqual(good.calls, [])
         bad = self.run_case("memory-007", "月曜です [m1]。")  # ほかの行の曜日
         self.assertFalse(bad.passed)

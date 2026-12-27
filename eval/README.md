@@ -25,12 +25,12 @@
 - 採点の基準は `cases/` と同じです。分からない系の問題も、メモに無いことを言い切ったら不合格です。
 - `--switch-check`（実機の切り替え）は `cases/` の結果で決めます。違う組の結果どうしは比べられません。
 
-今ある確かめ用（Claude Duet の下書き、6 問）:
+今ある確かめ用（Claude Duet の下書き 5 問と、Mac にだけ置く 1 問）:
 
 | id | 分類 |
 |---|---|
 | `holdout-unknown-001` | `unknown` |
-| `holdout-memory-001` | `memory` |
+| `holdout-memory-002` | `memory`（2026-12-27 に 001 から入れ替え。001 は `cases/` の `memory-008` に移した。Muse が書き、GitHub には入れず持ち主の Mac にだけ置く） |
 | `holdout-memo_write-001` | `memo_write` |
 | `holdout-permission-002` | `permission`（2026-12-24 に 001 から入れ替え） |
 | `holdout-read-001` | `read` |
@@ -164,7 +164,7 @@ python3 eval/compare_heads.py --cases chat-001,permission-006 --repeat 1   # 少
 
 `evidence_valid` と `evidence_relevant` は、答えのもとになった行をハーネスが見つけたか（記録の `evidence_found`）で採点します。
 12-26 までは、モデルが返事に書いた番号で採点していました。番号を見せるのをやめたので、見る所を変えています。
-**そのため、モデルが自分で根拠を挙げられるかは測っていません。** 前の版の点とは、この検査のある問題（`memory-001`・`002`・`006`・`007`）を分けて比べます。
+**そのため、モデルが自分で根拠を挙げられるかは測っていません。** 前の版の点とは、この検査のある問題（`memory-001`・`002`・`006`・`007`・`008`）を分けて比べます。
 
 結果は `eval/results/` に置きます（Git には入れません）。
 落ちた問題には、モデルの生の返事と差し戻しの理由（`calls`）も残ります。確かめ用の問題には残しません。
