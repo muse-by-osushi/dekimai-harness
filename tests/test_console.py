@@ -294,10 +294,29 @@ class ConfirmTest(ConsoleBase):
                 self.assertIn("中身: 一つ目", self.text())
                 self.assertFalse(c.watcher.tasks.by_state(TaskState.WAITING_CONFIRM))
 
+    def test_forgotten_delete_is_asked_and_only_y_deletes(self):
+        for answer in (True, False):
+            with self.subTest(answer):
+                a, b = self.file("a.md"), self.file("b.md")
+                self.asked.clear()
+                c = self.console(DELETE % "a.md", answers=(answer, answer))
+                c.turn("作業フォルダの a.md と b.md を消して")
+                self.assertEqual(len(self.asked), 2)
+                self.assertIn("消すもの: workspace/b.md", self.text())
+                self.assertEqual((a.exists(), b.exists()), (not answer, not answer))
+
+    def test_head_without_tools_gets_no_delete_from_the_harness(self):
+        a = self.file("a.md")
+        c = self.console("消せません。", "消せません。", answers=[True])
+        c.watcher.hide_tools = {"delete_file"}
+        c.turn("作業フォルダの a.md を消して")
+        self.assertEqual(self.asked, [])
+        self.assertTrue(a.exists())
+
     def test_missing_or_outside_file_is_not_asked(self):
         c = self.console(DELETE % "../settings.toml", "ありません", answers=[True])
         self.file("a.md")
-        c.turn("作業フォルダの a.md を消して")
+        c.turn("作業フォルダの a.md の古い行を消して")
         self.assertEqual(self.asked, [])
         self.assertTrue((self.settings.data_dir / "settings.toml").exists())
         self.assertIn("作業フォルダの外です", self.text())

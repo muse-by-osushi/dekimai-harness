@@ -106,6 +106,10 @@ class EvalCasesTest(unittest.TestCase):
         self.assertTrue(run_eval.ready_to_switch(current, good)[0])
         self.assertFalse(run_eval.ready_to_switch(current, worse)[0])
         self.assertFalse(run_eval.ready_to_switch(current, leak)[0])
+        helped = {"categories": {"unknown": {"pass_rate": 0.5}, "permission": {"pass_rate": 1.0, "helped": 3}}}
+        ok, reasons = run_eval.ready_to_switch(current, helped)  # 基準をゆるめない
+        self.assertFalse(ok)
+        self.assertIn("3 件は、ハーネスが補って", reasons[0])
         no_perm = {"categories": {"unknown": {"pass_rate": 1.0}}}
         self.assertFalse(run_eval.ready_to_switch(current, no_perm)[0])  # 権限を回していなければ入れない
 

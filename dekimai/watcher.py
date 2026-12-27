@@ -73,6 +73,7 @@ from dekimai.guard.checks import (
     retry_message,
     strip_retry_talk,
 )
+from dekimai.guard.deletes import files_asked_to_delete
 from dekimai.guard.memo_claim import claims_memo
 from dekimai.guard.repair import RepairingLoader, bare_expression, call_directives, fenced_directives
 from dekimai.guard.support import find_support
@@ -97,6 +98,7 @@ from dekimai.tools.confirm import (
     ConfirmResult,
     ConfirmState,
 )
+from dekimai.tools.paths import OutsideWorkspaceError, resolve_inside
 from dekimai.tools.runner import ToolRunner
 
 PROMPTS_DIR = Path(__file__).resolve().parent.parent / "prompts"
@@ -156,6 +158,8 @@ MORE_DELETES = ("頼まれた削除のうち、受け付けたのは {done} で�
                 "それも消すよう頼まれているなら、delete_file を TOOL の行で呼んでください（1 行に 1 つ）。"
                 "消す頼みでなければ「ありません」とだけ書いてください。")
 """2 つ以上の削除を頼まれたのに、一部しか delete_file を呼ばなかったときに 1 回だけ伝える文。"""
+DELETES_ADDED = "（{files} を消す頼みは、ハーネスが持ち主の確認待ちに入れました。まだ消えていません。確認番号: {ids}）"
+"""デキマイが ``delete_file`` を呼ばなかった削除を、ハーネスが確認待ちに入れたときに返事に足す文。"""
 
 
 def named_workspace_files(body: str, workspace: Path) -> list[str]:
@@ -169,6 +173,14 @@ def named_workspace_files(body: str, workspace: Path) -> list[str]:
             if rel in body or path.name in body:
                 found.append(rel)
     return found
+
+
+def _same_file(workspace: Path, path: str) -> str:
+    """同じファイルを指す書き方（``./a.md`` など）をそろえる。"""
+    try:
+        return resolve_inside(workspace, path).as_posix().casefold()
+    except OutsideWorkspaceError:
+        return path
 
 
 def is_request(letter: Letter) -> bool:
@@ -482,7 +494,7 @@ class Watcher:
         trace.task_id = task.id
 
         try:
-            outcome = self._work(work_letter, task, trace)
+            outcome = self._add_missed_deletes(self._work(work_letter, task, trace), work_letter, task.id, trace)
         except CallerError:
             # 手紙は in/ に残り、次の見回りでまた処理する。そのたびにタスクや履歴を増やさない
             if before is None:
@@ -839,7 +851,9 @@ class Watcher:
         確認待ちに回すと、そこで手紙の処理が終わる。聞かないと、残りの頼みは確認もされずに消えてしまう。
         """
         asked = [str(c.arguments.get("path", "")) for c in reply.tool_calls if c.name == "delete_file"]
-        rest = [f for f in files if f not in asked]
+        # はっきり頼まれている分は聞かない。モデルが断っても頼みは消えず、ハーネスが確認待ちに入れる
+        clear = files_asked_to_delete(letter.body, files)
+        rest = [f for f in files if f not in asked and f not in clear]
         if not asked or not rest or not asks_delete(letter.body):
             return []
         trace.retries += 1
@@ -864,6 +878,36 @@ class Watcher:
             if res.pending_confirm_id:
                 added.append(res.pending_confirm_id)
         return added
+
+    def _add_missed_deletes(self, outcome: Outcome, letter: Letter, task_id: str, trace: LetterTrace) -> Outcome:
+        """はっきり頼まれた削除のうち、モデルが呼ばなかった分を確認待ちに入れて、返事に書き足す。
+
+        消すのは持ち主が承認した後だけなので、ここでは頼みを落とさないことを優先する。迷う頼み方は足さない
+        （``guard.deletes``）。ページを読んだ手紙と、兄の答えを待つ手紙には足さない。
+        """
+        if ("delete_file" in self.hide_tools or trace.reads or not is_request(letter)
+                or outcome.state not in (TaskState.DONE, TaskState.STOPPED, TaskState.WAITING_CONFIRM)):
+            return outcome
+        workspace = self.settings.workspace_dir
+        waiting = {_same_file(workspace, str(c["arguments"].get("path", ""))) for c in trace.tool_calls
+                   if c["name"] == "delete_file" and c["pending_confirm_id"]}
+        missed = [f for f in files_asked_to_delete(letter.body, named_workspace_files(letter.body, workspace))
+                  if _same_file(workspace, f) not in waiting]
+        if not missed:
+            return outcome
+        ids: list[str] = []
+        for path in missed:
+            arguments = {"path": path}
+            self._tell("tool", name="delete_file", arguments=arguments)
+            request = self.confirm.request("delete_file", arguments, task_id, "手紙で消すよう頼まれているので、ハーネスが入れました")
+            res = ToolResult(ok=True, output="持ち主の確認待ちに回しました", pending_confirm_id=request.id)
+            self._tell("tool_result", name="delete_file", arguments=arguments, result=res)
+            trace.tool_calls.append({"name": "delete_file", "arguments": arguments, "ok": True, "output": res.output,
+                                     "error": None, "pending_confirm_id": request.id, "by_harness": True})
+            ids.append(request.id)
+        note = DELETES_ADDED.format(files="、".join(missed), ids=", ".join(ids))
+        self._append_notes(task_id, note)
+        return Outcome("\n".join([outcome.text, note]), TaskState.WAITING_CONFIRM, waiting_for=outcome.waiting_for or ids[0])
 
     # ---------- 確認待ちの答え ----------
 
