@@ -95,7 +95,7 @@ from dekimai.guard.deletes import (
     says_delete,
     says_gone,
 )
-from dekimai.guard.memo_claim import claims_memo
+from dekimai.guard.memo_claim import claims_memo, without_memo_talk
 from dekimai.guard.memo_words import Filled, fill_memo
 from dekimai.guard.repair import RepairingLoader, bare_expression, call_directives, fenced_directives, file_reads, named_calls, names_a_call
 from dekimai.guard.support import find_support
@@ -838,6 +838,7 @@ class Watcher:
         messages: list[dict[str, Any]] = list(built.messages)
         stop_retried = False
         retries = 0
+        kept = ""
         while True:
             self._tell("call")
             listen = {"on_text": lambda piece: self._tell("draft", text=piece)} if self.on_event else {}
@@ -895,6 +896,7 @@ class Watcher:
                            again=retries < self.settings.max_retries, reasons=[p.message for p in problems])
                 if retries >= self.settings.max_retries:
                     return None
+                kept = self._words_to_keep(reply, built.memo_lines, letter, trace, page) or kept
                 retries += 1
                 trace.retries += 1
                 messages = [*messages, {"role": "assistant", "content": raw},
@@ -903,6 +905,10 @@ class Watcher:
             trace.calls[-1].accepted = True
             if retries:
                 reply = replace(reply, text=strip_retry_talk(reply.text, letter.body))
+                # 直した返事が MEMO の行だけなら、差し戻した返事にあった文章を戻す（「メモして。一言ちょうだい」の一言）
+                if (kept and memo_allowed and page is None and reply.memo_proposals
+                        and not (reply.text.strip() or reply.tool_calls or reply.read_urls)):
+                    reply = replace(reply, text=kept)
             self._tell("accepted", text=reply.text)
             return reply
 
@@ -917,6 +923,12 @@ class Watcher:
         if named_workspace_files(body, self.settings.workspace_dir):
             return False
         return bool(_SAMPLE_RE.search(body) or _CODE_ASK_RE.search(body))
+
+    def _words_to_keep(self, reply: Reply, memo_lines: list[MemoLine], letter: Letter, trace: LetterTrace,
+                       page: Page | None) -> str:
+        """差し戻す返事のうち、メモの話を除いた文章。それだけでほかの検査を通らなければ空。"""
+        words = without_memo_talk(reply.text)
+        return "" if not words or self._check(Reply(text=words), memo_lines, False, letter, trace, page) else words
 
     def _check(self, reply: Reply, memo_lines: list[MemoLine], memo_allowed: bool, letter: Letter, trace: LetterTrace,
                page: Page | None, small_talk: bool = False) -> list[Problem]:

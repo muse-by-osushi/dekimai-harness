@@ -72,3 +72,11 @@ def claims_memo(text: str, asked: bool) -> bool:
     if not asked:
         return False
     return bool(_REMEMBERED.search(flat) or (_WILL.search(flat) and not _ASKING.search(flat)))
+
+
+_PIECE = re.compile(r"[（(]メモ(?:[^（）()\n]|[（(][^（）()\n]*[）)])*[）)]|[^。！!？?\n]*[。！!？?]*\n?")
+
+
+def without_memo_talk(text: str) -> str:
+    """返事から、メモに書いた・覚えたと言う文と、ハーネスが足す「（メモに書きました: …）」をまねた文を除く。"""
+    return "".join(p for p in _PIECE.findall(text) if not (p.startswith(("（メモ", "(メモ")) or claims_memo(p, True))).strip()

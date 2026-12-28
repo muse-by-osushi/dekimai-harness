@@ -92,6 +92,42 @@ class MemoWordsInLettersTest(WatcherTestBase):
         self.assertIn("町内の花壇の水やり（ Muse ）（金曜日）", memo)
         self.assertNotIn("メモに入っていない言葉", self.replies_to(second.id)[0].body)
 
+    # 2026-12-28 に Mac で返ってきた返事そのまま（1 通目の 3 回分と、2 通目）
+    MAC_2 = (
+        '了解しました。金曜日の水やりをメモに残します。\n\n'
+        'MEMO: {"kind": "promise", "content": "町内の花壇の水やり（兄 Muse）", "when": "YYYY-MM-DD"}\n\n最後に、今日の日付を教えていただけますか？',
+        'MEMO: {"kind": "promise", "content": "町内の花壇の水やり（兄 Muse）", "when": "YYYY-MM-DD"}',
+        'MEMO: {"kind": "fact", "content": "町内の花壇の水やり（兄 Muse）"}',
+        'MEMO: {"kind": "fact", "content": "園芸用のはさみは物置の赤い箱にある"}',
+    )
+
+    def test_words_of_the_rejected_reply_come_back_when_only_the_memo_is_left(self):
+        caller = FakeCaller(*self.MAC_2)
+        w = self.watcher(caller)
+        first = self.post("町内の花壇の水やりは金曜日やで。これをメモして覚えておいて。最後に一言ちょうだい。")
+        w.run_once()
+        got = self.replies_to(first.id)[0]
+        self.assertEqual(got.memo, ("事実: 町内の花壇の水やり（兄 Muse）（金曜日）",))
+        self.assertEqual(got.body, "了解しました。\n\n最後に、今日の日付を教えていただけますか？")
+        self.post("園芸用のはさみは物置の赤い箱にあるで。これもメモしておいて。最後に一言ちょうだいね。")
+        w.run_once()
+        shown = [m["content"] for m in caller.calls[-1]["messages"] if m["role"] == "assistant"]
+        self.assertTrue(shown[0].startswith("了解しました。"), shown)  # 次の手紙の見本も、メモの行だけにならない
+
+    def test_words_that_only_claim_a_memo_are_not_brought_back(self):
+        memo = 'MEMO: {"kind": "%s", "content": "水やりは金曜日"%s}'
+        w = self.watcher(FakeCaller("メモしました。\n" + memo % ("promise", ', "when": "YYYY-MM-DD"'), memo % ("fact", "")))
+        letter = self.post("水やりは金曜日やで。メモしておいて。")
+        w.run_once()
+        self.assertEqual(self.replies_to(letter.id)[0].body, "（メモに書きました: 事実: 水やりは金曜日）")
+
+    def test_words_in_the_corrected_reply_win(self):
+        memo = 'MEMO: {"kind": "%s", "content": "水やりは金曜日"%s}'
+        w = self.watcher(FakeCaller("暑そうですね。\n" + memo % ("promise", ', "when": "YYYY-MM-DD"'), "水やり、応援しています。\n" + memo % ("fact", "")))
+        letter = self.post("水やりは金曜日やで。メモしておいて。一言ちょうだい。")
+        w.run_once()
+        self.assertEqual(self.replies_to(letter.id)[0].body, "水やり、応援しています。")
+
     def test_unclear_word_is_told_in_the_reply_but_not_in_the_history(self):
         w = self.watcher(FakeCaller('よさそうな店ですね。\nMEMO: {"kind": "fact", "content": "コーヒー豆の店は駅前"}'))
         letter = self.post("コーヒー豆の店は駅前やと山田さんに聞いたで。メモしておいて。")
