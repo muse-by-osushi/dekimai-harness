@@ -260,6 +260,24 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual([m["content"].splitlines()[-1] for m in h], ["手紙8", "手紙9"])
         self.assertEqual(history_from_letters(received, [], max_pairs=0), [])
 
+    def test_only_letters_from_the_same_sender(self):
+        """持ち主と何回話しても、兄の手紙が履歴から押し出されない。一方との話が、もう一方の履歴に入らない。"""
+        received = [letter(f"兄{i}", lid=f"20270101-09000{i}-muse") for i in range(3)]
+        received += [letter(f"持ち主{i}", sender="owner", lid=f"20270101-10000{i}-console") for i in range(8)]
+        words = lambda who: [m["content"].splitlines()[-1] for m in history_from_letters(received, [], sender=who)]
+        self.assertEqual(words("muse"), ["兄0", "兄1", "兄2"])
+        self.assertEqual(words("owner"), [f"持ち主{i}" for i in range(2, 8)])
+
+    def test_order_does_not_let_other_ids_stay_newest(self):
+        """日付で始まらない番号（試しの手紙の t…、古い 0012）は、書いた日時で並べる。"""
+        def at(lid, when):
+            return dataclasses.replace(letter(lid, lid=lid), created_at=when)
+
+        received = [at("t1224090000", "2026-12-24T09:00:00+09:00"), at("0012", "2026-12-23T09:00:00+09:00"),
+                    at("20261228-090000-muse", "2026-12-28T09:00:00+09:00"), at("20261227-0900-muse", "壊れた日時")]
+        got = [m["content"].splitlines()[-1] for m in history_from_letters(received, [])]
+        self.assertEqual(got, ["0012", "t1224090000", "20261227-0900-muse", "20261228-090000-muse"])
+
     def test_saved_memo_goes_back_to_the_line_dekimai_writes(self):
         for p in (
             MemoProposal(kind="fact", content="花屋は水曜が休み"),

@@ -8,6 +8,7 @@
     confirm/0003.request.json   ハーネスが書く（何をしたいか）
     confirm/0003.approved       持ち主が置く（中身は承認した人の名前）
     confirm/0003.rejected       持ち主が置く（やめる）
+    confirm/0003.shown.json     コンソールが承認の前に書く（持ち主に見せたときのファイルの印。消す直前に比べる。無くてもよい）
     confirm/0003.result.json    ハーネスが書く（答えを受けて何をしたか。同じ操作を 2 回しないための印）
 
 1 つの返事で 2 つ以上の操作を頼んだときは、番号ごとに答えを待ち、答えの来たものから実行する。
@@ -104,6 +105,23 @@ class ConfirmQueue:
             if who in self.approvers:
                 return ConfirmState.APPROVED
         return ConfirmState.PENDING
+
+    def answer(self, request_id: str, approve: bool, who: str, shown: list[int] | None = None) -> None:
+        """持ち主の答えを置く。``shown`` は見せたファイルの印で、承認より先に書く。"""
+        if approve and shown is not None:
+            write_atomic(self.directory / f"{request_id}.shown.json", json.dumps(shown))
+        write_atomic(self.directory / f"{request_id}.{'approved' if approve else 'rejected'}", who)
+
+    def shown(self, request_id: str) -> list[int] | None:
+        """承認のときに見せたファイルの印。書かれていなければ None、読めなければ空（どのファイルとも合わない）。"""
+        path = self.directory / f"{request_id}.shown.json"
+        if not path.exists():
+            return None
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        return raw if isinstance(raw, list) else []
 
     def get(self, request_id: str) -> ConfirmRequest:
         """確認待ちの中身を読む。"""

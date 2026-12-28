@@ -121,7 +121,7 @@ from dekimai.scheduler import Job, due_jobs, morning_summary_body, parse_hhmm
 from dekimai.schema import Reply, ToolCall, parse_reply, strip_evidence
 from dekimai.tasks import Task, TaskState, TaskTable
 from dekimai.tools import ToolContext, ToolResult, all_tools, get_tool, render_tools, select_tools, tool_score
-from dekimai.tools.delete_file import asks_delete
+from dekimai.tools.delete_file import asks_delete, changed_since
 from dekimai.tools.confirm import (
     CANCELLED,
     EXECUTED,
@@ -824,7 +824,7 @@ class Watcher:
         declines = read_declines(letter.body)
         trace.one_sentence = one_sentence_wish(letter, files)
         trace.short_self = trace.one_sentence and not asks_about_self(letter.body)
-        history = history_from_letters(self.mailbox.done_letters(), self.mailbox.sent_letters())
+        history = history_from_letters(self.mailbox.done_letters(), self.mailbox.sent_letters(), sender=letter.sender)
         ctx = ToolContext(settings=s, memory=self.memory, task_id=task.id, letter_id=letter.id, mailbox=self.mailbox,
                           sender_note=trace.sender_note if letter.sender == "muse" else None)
         runner = ToolRunner(ctx, self.confirm, max_rounds=s.max_tool_rounds)
@@ -1427,6 +1427,12 @@ class Watcher:
         label = self._confirm_label(req)
         if state is ConfirmState.REJECTED:
             result = ConfirmResult(req.id, CANCELLED, f"{label}は取りやめになりました。何もしていません。")
+            self.confirm.save_result(result)
+            return result
+        shown = self.confirm.shown(request_id)
+        if (req.tool == "delete_file" and shown is not None
+                and changed_since(self.settings.workspace_dir, str(req.arguments.get("path", "")), shown)):
+            result = ConfirmResult(req.id, CANCELLED, f"{label}は、確認で見せたあとにファイルが変わったので、消しませんでした。")
             self.confirm.save_result(result)
             return result
         # 取り返しのつかない操作なので、取りかかる前に印を付け、途中で止まっても 2 回は実行しない

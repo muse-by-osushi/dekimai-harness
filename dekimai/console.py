@@ -14,13 +14,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import signal
 import sys
 import time
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -38,6 +39,7 @@ from dekimai.ollama import HostError, OllamaHost
 from dekimai.schema import split_reply, strip_evidence
 from dekimai.tasks import TaskState
 from dekimai.tools import Permission, all_tools
+from dekimai.tools.delete_file import file_stamp
 from dekimai.tools.paths import OutsideWorkspaceError, resolve_inside
 from dekimai.watcher import LetterTrace, Watcher
 
@@ -204,11 +206,6 @@ def short(text: Any, limit: int = 60) -> str:
 
 # ---------- 取り返しのつかない操作の中身 ----------
 
-def _stamp(path: Path) -> tuple[int, int, int]:
-    st = path.stat()
-    return st.st_ino, st.st_size, st.st_mtime_ns
-
-
 def describe_delete(settings: Settings, arguments: dict[str, Any]) -> tuple[list[str], Path | None]:
     """消すものをハーネスが調べる。(見せる行, 消すファイル)。消せないなら理由の行と None。"""
     given = str(arguments.get("path", ""))
@@ -239,6 +236,20 @@ def describe_delete(settings: Settings, arguments: dict[str, Any]) -> tuple[list
 
 class Closed(Exception):
     """ターミナルが閉じられた、または終了を頼まれた。"""
+
+
+@contextlib.contextmanager
+def closing_signals() -> Iterator[None]:
+    """ターミナルが閉じられたら Closed を投げる。片付けてから終わるため。"""
+    def close(*_: Any) -> None:
+        raise Closed
+
+    old = {s: signal.signal(s, close) for s in (signal.SIGHUP, signal.SIGTERM)}
+    try:
+        yield
+    finally:
+        for s, handler in old.items():
+            signal.signal(s, handler)
 
 
 class Console:
@@ -486,9 +497,9 @@ class Console:
                 question = "  実行しますか？ y で実行、ほかは取りやめ [y/N] "
             for x in lines:
                 self.screen.line(f"    {x}")
-            before = _stamp(target) if target else None
+            before = file_stamp(target) if target else None
             yes = possible and self.ask(question)
-            if yes and target is not None and (not target.is_file() or _stamp(target) != before):
+            if yes and target is not None and (not target.is_file() or file_stamp(target) != before):
                 self.screen.line("  聞いている間にファイルが変わったので、取りやめました")
                 yes = False
             word = "approved" if yes else "rejected"
@@ -689,11 +700,7 @@ def main(args: Any) -> int:
         print("コンソールは、ターミナルで直接動かしてください。", file=sys.stderr)
         return 2
 
-    def close(*_: Any) -> None:
-        raise Closed
-
-    with watcher_lock(settings.data_dir):
-        old = {s: signal.signal(s, close) for s in (signal.SIGHUP, signal.SIGTERM)}
+    with watcher_lock(settings.data_dir), closing_signals():
         try:
             return Console(settings, models[0]).run()
         except HostError as e:
@@ -701,6 +708,3 @@ def main(args: Any) -> int:
             return 1
         except Closed:
             return 1
-        finally:
-            for s, handler in old.items():
-                signal.signal(s, handler)

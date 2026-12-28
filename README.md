@@ -61,7 +61,8 @@
 | 記憶 | memo.md を 1 行 1 メモで持ち、常駐・普通・一時の 3 段で選んで渡す | `dekimai/memory.py` |
 | タスクと見回り | 仕事ごとの状態と、毎朝のまとめ | `dekimai/tasks.py`, `dekimai/scheduler.py` |
 | 記録と評価 | 呼び出し 1 回ごとの全記録と、評価セットによる採点 | `dekimai/log.py`, `eval/` |
-| コンソール（試作） | ターミナルの 1 発言を手紙 1 通として見張りの処理に通し、下書き・道具・確認を見せる。モデルの載せ下ろしと記録もする | `dekimai/console*.py`, `dekimai/ollama.py` |
+| コンソール（練習用） | ターミナルの 1 発言を手紙 1 通として見張りの処理に通し、下書き・道具・確認を見せる。モデルの載せ下ろしと記録もする | `dekimai/console*.py`, `dekimai/ollama.py` |
+| つなぐコンソール | 動いている見張りに持ち主の手紙を渡し、返事と確認をターミナルで受け取る | `dekimai/live_console.py` |
 | Zingularity | 1 日 2 回巡回して投稿案を確認フォルダに置き、持ち主が送ると決めた案だけを送る | `dekimai/zing/` |
 
 ## ディレクトリ構成
@@ -96,7 +97,8 @@ dekimai-harness/
 │   ├── tasks.py            # タスク表と状態
 │   ├── scheduler.py        # 朝のまとめなどの見回り
 │   ├── log.py              # 記録
-│   ├── console.py          # コンソールの入口（試作）。画面、コマンド、y/N
+│   ├── console.py          # コンソールの入口（練習用）。画面、コマンド、y/N
+│   ├── live_console.py     # 動いているデキマイと話すコンソール（手紙を置いて返事を待つ）
 │   ├── console_input.py    # 日本語入力と確認の読み取り（1 つだけでも動く）
 │   ├── console_metrics.py  # 読み込みと解放の秒数、Mac のメモリの記録
 │   ├── ollama.py           # モデルの載せ下ろし
@@ -163,7 +165,8 @@ python3 -m dekimai talk "映画はいつ？" # メモを入れて 1 回話し、
 python3 -m dekimai letter "映画はいつ？" # 試しの手紙を mailbox/in/ に置く
 python3 -m dekimai once        # 郵便受けを 1 回だけ処理する（返事は mailbox/out/ に置かれる）
 python3 -m dekimai run         # 見張りを動かし続ける
-python3 -m dekimai console     # ターミナルで直接話す（試作。実機とは別のデータフォルダ）
+python3 -m dekimai console     # ターミナルで直接話す（練習用。実機とは別のデータフォルダ）
+python3 -m dekimai console --live   # 動いているデキマイとターミナルで話す
 python3 -m dekimai zing patrol # Zingularity を巡回して投稿案を置く（送らない）
 python3 -m dekimai zing try    # 投稿案を試し書きして話し方を見る（つながず、置かない）
 python3 -m dekimai zing send z0001   # 案を見せて、y と答えたら 1 件だけ送る

@@ -3,10 +3,25 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import Any
 
 from dekimai.tools import Permission, Tool, ToolContext, ToolResult
 from dekimai.tools.paths import OutsideWorkspaceError, resolve_inside
+
+
+def file_stamp(path: Path) -> list[int]:
+    """ファイルが同じ中身のままかを見分ける印（大きさ、更新時刻など）。確認で見せたときと、消す直前とで比べる。"""
+    st = path.stat()
+    return [st.st_ino, st.st_size, st.st_mtime_ns]
+
+
+def changed_since(workspace: Path, relative: str, shown: list[int]) -> bool:
+    """確認で見せたときから、ファイルが変わったか。無くなった、調べられないときも True。"""
+    try:
+        return file_stamp(resolve_inside(workspace, relative)) != shown
+    except OSError:
+        return True
 
 
 def _run(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:

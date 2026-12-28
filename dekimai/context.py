@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -183,8 +184,29 @@ def as_written(body: str, memo: tuple[str, ...] = ()) -> str:
     return text.strip()
 
 
-def history_from_letters(received: list[Letter], replies: list[Letter], max_pairs: int = 6) -> list[dict[str, Any]]:
+_DATED_ID_RE = re.compile(r"\d{8}(?!\d)")
+
+
+def letter_order(letter: Letter) -> str:
+    """手紙を古い順に並べるための値。日付で始まる番号はそのまま、ほかの番号（``0012``、``t1228…``）は書いた日時で並べる。
+
+    番号の字だけで並べると、``t`` で始まる試しの手紙がいつまでも一番新しいことになり、履歴に居座る。
+    """
+    if _DATED_ID_RE.match(letter.id):
+        return letter.id
+    try:
+        at = datetime.fromisoformat(letter.created_at)
+    except ValueError:
+        return letter.id
+    return f"{at.astimezone() if at.tzinfo else at:%Y%m%d-%H%M%S}-{letter.id}"
+
+
+def history_from_letters(received: list[Letter], replies: list[Letter], max_pairs: int = 6, *,
+                         sender: str | None = None) -> list[dict[str, Any]]:
     """これまでの手紙のやり取りを、会話の履歴（messages）にする。
+
+    ``sender`` を渡すと、その差出人の手紙と、それへの返事だけにする。持ち主がコンソールで何回か話しても
+    兄の手紙が履歴から押し出されず、一方との話がもう一方への返事ににじまないように。
 
     ``received`` は届いた手紙（mailbox/done/）、``replies`` はデキマイの返事（mailbox/out/）。
     返事は ``reply_to`` で手紙と組にし、新しい ``max_pairs`` 組を古い順に並べる。
@@ -197,7 +219,8 @@ def history_from_letters(received: list[Letter], replies: list[Letter], max_pair
     for r in sorted(replies, key=lambda x: x.id):
         if r.reply_to:
             reply_by_letter[r.reply_to] = r
-    pairs = sorted(received, key=lambda x: x.id)[-max_pairs:] if max_pairs > 0 else []
+    theirs = [x for x in received if sender is None or x.sender == sender]
+    pairs = sorted(theirs, key=letter_order)[-max_pairs:] if max_pairs > 0 else []
     messages: list[dict[str, Any]] = []
     for letter in pairs:
         messages.append({"role": "user", "content": render_letter(letter)})

@@ -8,7 +8,8 @@
     dekimai ask 質問    モデルを 1 回だけ呼んで返事を表示する（つながるかの確認用）
     dekimai memo 手紙   その手紙のときに渡すメモの行を表示する（モデルは呼ばない）
     dekimai talk 手紙   メモを選んで文脈を組み立て、モデルを 1 回呼んで返事と根拠の検査を表示する
-    dekimai console     ターミナルで直接話す（試作。実機とは別のデータフォルダを使う）
+    dekimai console     ターミナルで直接話す（練習用。実機とは別のデータフォルダを使う）
+    dekimai console --live  動いているデキマイとターミナルで話す
     dekimai zing check   Zingularity につながるか（キーが効くか）を確かめる。何も書き込まない
     dekimai zing patrol  Zingularity を巡回して、投稿案を zing/drafts/ に置く（送らない）
     dekimai zing try     投稿案を何個か試し書きして表示する（Zingularity にはつながず、置かない）
@@ -285,6 +286,12 @@ def _cmd_talk(args: argparse.Namespace) -> int:
 
 
 def _cmd_console(args: argparse.Namespace) -> int:
+    if args.live:
+        if args.model or args.input_test or args.measure or args.report:
+            raise ConfigError("--live は、ほかの印（--model など）と一緒には使えません")
+        from dekimai.live_console import main as live_main
+
+        return live_main(args.settings)
     from dekimai.console import main as console_main
 
     return console_main(args)
@@ -460,7 +467,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="dekimai", description="デキマイ ハーネス")
     parser.add_argument(
         "--settings", type=Path, default=None,
-        help=f"設定ファイル（既定: {DEFAULT_SETTINGS_PATH}。console だけは ~/dekimai-console/settings.toml）",
+        help=f"設定ファイル（既定: {DEFAULT_SETTINGS_PATH}。--live の無い console だけは ~/dekimai-console/settings.toml）",
     )
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("init-data", help="データフォルダを作る").set_defaults(func=_cmd_init_data)
@@ -489,7 +496,8 @@ def main(argv: list[str] | None = None) -> int:
     talk.add_argument("--show-context", action="store_true", help="モデルに渡す文脈を全部表示する")
     talk.add_argument("--save-memo", action="store_true", help="返事の MEMO: を検査して memo.md に保存する")
     talk.set_defaults(func=_cmd_talk)
-    console = sub.add_parser("console", help="ターミナルで直接話す（試作。実機とは別のデータフォルダ）")
+    console = sub.add_parser("console", help="ターミナルで直接話す（--live が無ければ、実機とは別のデータフォルダ）")
+    console.add_argument("--live", action="store_true", help="動いているデキマイと話す（手紙を置いて返事を待つ。同じメモを使う）")
     console.add_argument("--model", default=None, help="使う頭の名前（例: qwen3.5-4b）。--measure ではカンマで並べられる")
     console.add_argument("--input-test", action="store_true", help="日本語入力だけを試す（モデルは使わない）")
     console.add_argument("--measure", action="store_true", help="読み込みと解放の秒数、Mac のメモリの様子を測る")
@@ -514,7 +522,8 @@ def main(argv: list[str] | None = None) -> int:
     zing.set_defaults(func=_cmd_zing)
     args = parser.parse_args(argv)
     if args.settings is None:
-        args.settings = CONSOLE_SETTINGS_PATH if args.command == "console" else DEFAULT_SETTINGS_PATH
+        trial = args.command == "console" and not args.live
+        args.settings = CONSOLE_SETTINGS_PATH if trial else DEFAULT_SETTINGS_PATH
     try:
         if _live_data_closed(args.settings):
             print("実機のデータフォルダは Claude Code の中では使えません。試すときは別のフォルダを作ります: "
