@@ -43,6 +43,7 @@ from pathlib import Path
 from typing import Any
 
 from dekimai.config import Mode, ModelConfig
+from dekimai.guard.one_sentence import shorten_self
 from dekimai.mailbox import Letter, one_line
 from dekimai.memory import (
     ALREADY_IN_MEMO,
@@ -359,18 +360,22 @@ class ContextBuilder:
         tools_text: str = "",
         history: list[dict[str, Any]] | None = None,
         page: Any = None,
+        condition: str = "",
+        short_self: bool = False,
     ) -> BuiltContext:
         """モデルに渡す messages を作り、何を入れて何を削ったかも返す。
 
         ``page`` は ``reader.Page``（READ: で読んだ回だけ）。``history`` は ``history_from_letters`` の結果。
         ``task_notes`` は文か、文と ``ToolNote``（道具の結果）を起きた順に並べたもの。文は結果の後ろにまとめて置く。
+        ``condition`` は今の手紙の下に添える文、``short_self`` は常駐メモのモデルの行を短くするか（``guard.one_sentence``）。
+        どちらもこの 1 回に渡す文だけのことで、手紙と memo.md は変えない。
         """
         from dekimai.reader import Page, page_message
 
         budget = self.budget_for(mode)
         prompt = "\n\n".join(x for x in (load_prompt(self.prompts_dir, mode), self.preface.strip()) if x)
         memo_text = self.memory.text()
-        letter_msg = {"role": "user", "content": render_letter(letter)}
+        letter_msg = {"role": "user", "content": render_letter(letter) + (f"\n\n{condition}" if condition else "")}
         tools_block = tools_text.strip()
         report_notes: list[str] = []
 
@@ -396,7 +401,7 @@ class ContextBuilder:
             x for x in select_memo_lines(memo_text, letter.body, max_lines=self.max_memo_lines, max_chars=0)
             if x.tier is Tier.RESIDENT
         ]
-        fixed = total(system_text(resident, [], False), [], None)
+        fixed = total(system_text(shorten_self(resident) if short_self else resident, [], False), [], None)
         if budget is not None and fixed > budget:
             raise ContextOverflowError(
                 f"決まりごと・常駐メモ・道具・今の手紙だけで約 {fixed} トークンあり、予算 {budget} を超えます。"
@@ -442,6 +447,8 @@ class ContextBuilder:
         memo_lines = select_memo_lines(
             memo_text, letter.body, max_lines=self.max_memo_lines, max_chars=resident_chars + max(0, memo_room)
         )
+        if short_self:
+            memo_lines = shorten_self(memo_lines)
         if remaining is not None:
             remaining = budget - total(system_text(memo_lines, [], False), [], page_msg)
 

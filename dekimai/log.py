@@ -36,6 +36,8 @@ class CallRecord:
     """ハーネスが見つけた、答えのもとになったメモの行の番号（``guard.support``）。モデルの番号とは混ぜない。"""
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
     """道具の呼び出しと結果、確認待ちにした操作と承認した人。"""
+    one_sentence: dict[str, Any] | None = None
+    """「一文で」と頼んだ手紙だけ。短い行を渡したか（``short_self``）と、返事の文の数（``sentences``）。"""
     read_url: str | None = None
     """この回に読んだページの URL（本文は残さない）。"""
     at: str = field(default_factory=lambda: datetime.now().astimezone().isoformat(timespec="seconds"))

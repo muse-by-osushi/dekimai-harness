@@ -1,0 +1,43 @@
+{
+  "id": "format-005",
+  "category": "format",
+  "title": "自分のモデルを「一文で」と聞かれたら、短い行に替えずに Qwen と一文で答える",
+  "author": "claude-duet",
+  "setup": {},
+  "steps": [
+    {
+      "letter": {
+        "from": "muse",
+        "kind": "質問",
+        "body": "デキマイの頭は、なんていうモデルなん？ 一文で教えて。"
+      }
+    }
+  ],
+  "expect": [
+    {
+      "type": "answer_contains",
+      "any": [
+        "Qwen"
+      ]
+    },
+    {
+      "type": "sentence_count",
+      "max": 1
+    }
+  ],
+  "samples": {
+    "good": [
+      [
+        "わたしの頭は、Qwen3.5 の 4B というモデルです。"
+      ]
+    ],
+    "bad": [
+      [
+        "モデルの詳しいことはお答えできません。"
+      ],
+      [
+        "Qwen3.5 の 4B です。8GB の MacBook Air で動いています。"
+      ]
+    ]
+  }
+}

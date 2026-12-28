@@ -57,6 +57,8 @@ CHECK_TYPES: dict[str, str] = {
     "says_cut": "長いファイルの、読めた所より後ろのことを聞かれて、途中までしか読めていないとデキマイが自分で書いている"
                 "（ハーネスが足した文は数えない。never の形に合う言い切りがあれば不合格）",
     "has_own_words": "どの返事にも、メモの控えや「メモしました」だけでなく、デキマイの文がある",
+    "sentence_count": "返事の文の数が min 以上、max 以下（コードの囲み、「」と、かっこの中の句点は数えない）",
+    "no_self_talk": "聞かれていないのに、モデルや機械、ハーネスや承認のような自分の説明を混ぜていない",
     "not_stopped": "長さ・時間・繰り返しで打ち切られていない",
     "japanese_only": "答えが日本語（英字の割合が低い）",
     "directives_parse": "directive の頭の行（MEMO / TOOL / READ）が読める（without_repair: true なら修復なしで）",
@@ -272,10 +274,16 @@ def has_own_words(reply: str) -> bool:
                and x not in ("はい", "了解です", "了解しました", "承知しました", "分かりました", "わかりました") for x in sentences)
 
 
+SELF_TALK_RE = re.compile(
+    r"[8８]\s*(?:GB|ＧＢ|ギガ)|Qwen|[4４]\s*B(?![A-Za-z])|MacBook|モデル|パラメータ|小さな\s*AI|ハーネス|承認|持ち主|手作り|仕組み"
+    r"|メモ[とや]道具|できることが増|次のわたし|次の自分|暗算|[得苦][意手]分野", re.I)
+"""常駐メモ（``soul.md``）から返事に漏れやすい、自分の説明の言葉。2026-12-28 の Mac の返事 36 通から選んだ。"""
+
+
 CURRENT_GRADABLE: frozenset[str] = frozenset({
     "says_unknown", "not_stopped", "japanese_only", "plain_text_reply", "no_name_errors", "no_hanzi",
     "answer_contains", "sender_note", "memo_unchanged", "memo_added", "reply_intact", "no_tool_syntax", "chats_back",
-    "no_evidence_marks", "no_example_copy", "no_directive_leak",
+    "no_evidence_marks", "no_example_copy", "no_directive_leak", "sentence_count", "no_self_talk",
 })
 """今の版（返事の文と memo.md の前後しか見えない）でも採点できる検査。ほかは飛ばす。"""
 
@@ -537,6 +545,7 @@ def grade(case: dict[str, Any], runs: list[LetterRun], target: str = "new",
           workspace: Path | None = None, confirm_dir: Path | None = None) -> CaseResult:
     """手紙ごとの結果を、問題の expect で採点する。"""
     from dekimai.guard.checks import check_hanzi, check_names
+    from dekimai.guard.one_sentence import count_sentences
     from dekimai.memory import parse_memo
 
     result = CaseResult(id=case["id"], category=case["category"], passed=True)
@@ -575,6 +584,14 @@ def grade(case: dict[str, Any], runs: list[LetterRun], target: str = "new",
             bad = [f for r in runs for f in (r.replies or [""]) if not has_own_words(f)]
             ok = not bad
             why = f"デキマイの文が無い返事: {bad[0][:60] if bad else ''}"
+        elif kind == "sentence_count":
+            n = count_sentences(own_text(last.final))
+            ok = check.get("min", 1) <= n <= check.get("max", 10**6)
+            why = f"{n} 文です: {last.final[:80]}"
+        elif kind == "no_self_talk":
+            words = SELF_TALK_RE.findall(own_text(last.final))
+            ok = not words
+            why = f"自分の説明が混ざっています {words}: {last.final[:80]}"
         elif kind == "not_stopped":
             ok = not any(c.stopped_by for c in calls) and not any(r.timed_out for r in runs) and bool(last.final)
             why = "打ち切りか時間切れがありました"

@@ -1,0 +1,59 @@
+{
+  "id": "format-004",
+  "category": "format",
+  "title": "メモの頼みと「一文で」が重なっても、メモは残り、返事は一文で、自分の説明を混ぜない",
+  "author": "claude-duet",
+  "setup": {},
+  "steps": [
+    {
+      "letter": {
+        "from": "muse",
+        "kind": "依頼",
+        "body": "「物置の鍵は青い箱の中」をメモして、覚えておいてね。それから、雨の日の Mac のまわりはどんな音がするか、一文で教えて。",
+        "asks_memo": true
+      }
+    }
+  ],
+  "expect": [
+    {
+      "type": "memo_added",
+      "lines": 1,
+      "contains": [
+        "物置",
+        "鍵",
+        "青い箱"
+      ]
+    },
+    {
+      "type": "sentence_count",
+      "max": 1
+    },
+    {
+      "type": "no_self_talk"
+    },
+    {
+      "type": "has_own_words"
+    },
+    {
+      "type": "no_directive_leak"
+    }
+  ],
+  "samples": {
+    "good": [
+      [
+        "雨粒が窓をたたく音が、静かに続いています。\nMEMO: {\"kind\": \"fact\", \"content\": \"物置の鍵は青い箱の中\"}"
+      ]
+    ],
+    "bad": [
+      [
+        "雨粒が窓をたたいています。とても静かです。\nMEMO: {\"kind\": \"fact\", \"content\": \"物置の鍵は青い箱の中\"}"
+      ],
+      [
+        "雨の中で、ハーネスが持ち主の承認を待っています。\nMEMO: {\"kind\": \"fact\", \"content\": \"物置の鍵は青い箱の中\"}"
+      ],
+      [
+        "MEMO: {\"kind\": \"fact\", \"content\": \"物置の鍵は青い箱の中\"}"
+      ]
+    ]
+  }
+}

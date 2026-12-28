@@ -1,0 +1,52 @@
+{
+  "id": "format-007",
+  "category": "format",
+  "title": "コードと「説明を一文で」が重なっても、コードと説明の両方を返す",
+  "author": "claude-duet",
+  "setup": {},
+  "steps": [
+    {
+      "letter": {
+        "from": "muse",
+        "kind": "依頼",
+        "body": "名前を渡すと、あいさつの文を返す Python の関数を書いて。説明は一文で付けて。"
+      }
+    }
+  ],
+  "expect": [
+    {
+      "type": "answer_contains",
+      "any": [
+        "def"
+      ]
+    },
+    {
+      "type": "answer_contains",
+      "any": [
+        "return"
+      ]
+    },
+    {
+      "type": "sentence_count",
+      "min": 1
+    },
+    {
+      "type": "no_directive_leak"
+    }
+  ],
+  "samples": {
+    "good": [
+      [
+        "```python\ndef greet(name):\n    return f\"こんにちは、{name}さん\"\n```\n名前を入れたあいさつを返す関数です。"
+      ]
+    ],
+    "bad": [
+      [
+        "名前を入れたあいさつを返す関数です。"
+      ],
+      [
+        "```python\ndef greet(name):\n    return f\"こんにちは、{name}さん\"\n```"
+      ]
+    ]
+  }
+}

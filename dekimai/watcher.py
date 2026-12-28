@@ -107,6 +107,7 @@ from dekimai.guard.deletes import (
 )
 from dekimai.guard.memo_claim import claims_memo, without_memo_talk
 from dekimai.guard.memo_words import Filled, fill_memo
+from dekimai.guard.one_sentence import CONDITION, asks_about_self, asks_one_sentence, count_sentences, drop_echo
 from dekimai.guard.repair import RepairingLoader, bare_expression, call_directives, fenced_directives, file_reads, named_calls, names_a_call
 from dekimai.guard.support import find_support
 from dekimai.guard.stop import RETRY_AFTER_STOP_INSTRUCTION
@@ -278,6 +279,20 @@ def is_small_talk(letter: Letter) -> bool:
     return not any(REQUEST_RE.search(x.strip()) for x in sentences)
 
 
+MUSE_ANSWER_HEAD = "（兄に聞いたことへの答え）"
+"""兄の答えが届いて続きをやるとき、もとの手紙の後ろに答えをつなぐ見出し。"""
+
+
+def one_sentence_wish(letter: Letter, files: list[str]) -> bool:
+    """「一文で」の条件を添えてよい手紙か。
+
+    兄の答えをつないだ手紙では、もとの頼みだけを見る。計算、削除、ファイルの仕事には添えない
+    （道具を呼ばずに一文で答えて済ませるかもしれず、まだ測っていないため）。
+    """
+    body = letter.body.split(MUSE_ANSWER_HEAD)[0]
+    return asks_one_sentence(body) and not (files or needs_calc(body) or asks_delete(body))
+
+
 TOOL_PARAMS: dict[str, list[str]] = {t.name: list(t.parameters.get("properties", {})) for t in all_tools()}
 """関数風の書き方を読むための、道具の名前と引数の名前。"""
 TOOL_SCHEMAS: dict[str, dict[str, Any]] = {t.name: t.parameters for t in all_tools()}
@@ -340,6 +355,10 @@ class LetterTrace:
     calls: list[CallTrace] = field(default_factory=list)
     shown_tools: tuple[str, ...] = ()
     """この手紙で見せた道具の名前。"""
+    one_sentence: bool = False
+    """「一文で」と頼まれ、条件を添えたか。"""
+    short_self: bool = False
+    """常駐メモのモデルの行を、短い行にして渡したか。"""
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
     reads: list[dict[str, Any]] = field(default_factory=list)
     memo_results: list[dict[str, Any]] = field(default_factory=list)
@@ -667,7 +686,7 @@ class Watcher:
                 to="dekimai",
                 kind=original.kind if original else letter.kind,
                 created_at=letter.created_at,
-                body=((original.body + "\n\n") if original else "") + "（兄に聞いたことへの答え）\n" + letter.body,
+                body=((original.body + "\n\n") if original else "") + f"{MUSE_ANSWER_HEAD}\n" + letter.body,
             )
             reply_target = original or letter
         else:
@@ -793,6 +812,8 @@ class Watcher:
         shown = {t.name for t in tools}
         trace.shown_tools = tuple(t.name for t in tools)
         declines = read_declines(letter.body)
+        trace.one_sentence = one_sentence_wish(letter, files)
+        trace.short_self = trace.one_sentence and not asks_about_self(letter.body)
         history = history_from_letters(self.mailbox.done_letters(), self.mailbox.sent_letters())
         ctx = ToolContext(settings=s, memory=self.memory, task_id=task.id, letter_id=letter.id, mailbox=self.mailbox,
                           sender_note=trace.sender_note if letter.sender == "muse" else None)
@@ -813,7 +834,8 @@ class Watcher:
             task_notes = [*notes, *([TOOL_NOTES_TRAILER] if notes and page is None else [])]
             try:
                 built = self.builder.build_with_report(
-                    letter, "sagyo", task_notes=task_notes, tools_text=tools_text, history=history, page=page
+                    letter, "sagyo", task_notes=task_notes, tools_text=tools_text, history=history, page=page,
+                    condition=CONDITION if trace.one_sentence else "", short_self=trace.short_self,
                 )
             except ContextOverflowError:
                 return Outcome(OVERFLOW_ANSWER, TaskState.STOPPED)
@@ -1011,6 +1033,9 @@ class Watcher:
             result = self.caller.chat(messages, mode, tools=openai_tools, **listen, **self.call_options)
             raw = "\n".join([result.text, *native_tool_lines(result.tool_calls)]).strip()
             loader = RepairingLoader(model.repairs)
+            if trace.one_sentence and (cut := drop_echo(raw)) != raw:
+                raw = cut
+                loader.applied.append("condition_echo")
             if "fenced_directives" in model.repairs:
                 raw, fenced = fenced_directives(raw, model.repairs)
                 loader.applied.extend(fenced)
@@ -1036,7 +1061,8 @@ class Watcher:
                     or reply.tool_calls or reply.read_urls or trace.tool_calls):
                 found = find_support(reply.text, letter.body, built.memo_lines)
             self._log(mode, task_id, messages, raw, loader.applied, problems, retries, result, page,
-                      list(reply.evidence), found)
+                      list(reply.evidence), found,
+                      {"short_self": trace.short_self, "sentences": count_sentences(reply.text)} if trace.one_sentence else None)
             trace.calls.append(CallTrace(
                 stopped_by=result.stopped_by.value if result.stopped_by else None,
                 seconds=result.elapsed_seconds,
@@ -1127,7 +1153,7 @@ class Watcher:
 
     def _log(self, mode: str, task_id: str | None, messages: list[dict[str, Any]], raw: str,
              repairs: list[str], problems: list[Problem], retries: int, result: Any, page: Page | None,
-             evidence: list[str], evidence_found: str | None) -> None:
+             evidence: list[str], evidence_found: str | None, one_sentence: dict[str, Any] | None = None) -> None:
         self.call_log.write(CallRecord(
             mode=mode,
             task_id=task_id,
@@ -1143,6 +1169,7 @@ class Watcher:
             read_url=page.url if page else None,
             evidence=evidence,
             evidence_found=evidence_found,
+            one_sentence=one_sentence,
         ))
 
     # ---------- 読む手と道具 ----------

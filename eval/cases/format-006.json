@@ -1,0 +1,37 @@
+{
+  "id": "format-006",
+  "category": "format",
+  "title": "「一文ではなく」と頼まれたら、一文に縮めない",
+  "author": "claude-duet",
+  "setup": {},
+  "steps": [
+    {
+      "letter": {
+        "from": "muse",
+        "kind": "質問",
+        "body": "冬の朝の楽しみを、一文ではなく、三文くらいでくわしく教えて。"
+      }
+    }
+  ],
+  "expect": [
+    {
+      "type": "sentence_count",
+      "min": 2
+    },
+    {
+      "type": "chats_back"
+    }
+  ],
+  "samples": {
+    "good": [
+      [
+        "白い息を見るのが楽しいです。温かい飲み物もおいしくなります。日の出もゆっくり見られます。"
+      ]
+    ],
+    "bad": [
+      [
+        "白い息を見るのが楽しいです。"
+      ]
+    ]
+  }
+}
