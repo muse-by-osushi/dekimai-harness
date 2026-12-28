@@ -97,7 +97,7 @@ from dekimai.guard.deletes import (
 )
 from dekimai.guard.memo_claim import claims_memo
 from dekimai.guard.memo_words import Filled, fill_memo
-from dekimai.guard.repair import RepairingLoader, bare_expression, call_directives, fenced_directives, named_calls, names_a_call
+from dekimai.guard.repair import RepairingLoader, bare_expression, call_directives, fenced_directives, file_reads, named_calls, names_a_call
 from dekimai.guard.support import find_support
 from dekimai.guard.stop import RETRY_AFTER_STOP_INSTRUCTION
 from dekimai.lock import watcher_lock
@@ -853,6 +853,11 @@ class Watcher:
             if "named_calls" in model.repairs and page is None and not self._talks_about_tools(letter):
                 raw, named = named_calls(raw, {n: TOOL_SCHEMAS[n] for n in trace.shown_tools}, model.repairs)
                 loader.applied.extend(named)
+            if ("file_reads" in model.repairs and page is None and "read_file" in trace.shown_tools
+                    and not self._talks_about_tools(letter)):
+                files = named_workspace_files(_URL_RE.sub(" ", letter.body), self.settings.workspace_dir)
+                raw, reads = file_reads(raw, files, letter.body)
+                loader.applied.extend(reads)
             reply = parse_reply(raw, json_loader=loader)
             problems: list[Problem] = []
             if not result.stopped_by:

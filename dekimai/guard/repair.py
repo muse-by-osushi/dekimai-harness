@@ -540,3 +540,42 @@ def names_a_call(text: str, names: list[str]) -> str | None:
     m = re.search(rf"\"(?:{keys})\"\s*:\s*\"({any_name})\"|\{{\s*\"({any_name})\"\s*:|^[ \t]*[`*]*({any_name})[`*]*[ \t]*[:：][ \t]*"
                   r"[`*\"']*(?:[^\s、。]+\.[A-Za-z0-9]{1,8}[`*\"']*[ \t]*$|\{)", text, re.MULTILINE)
     return next(g for g in m.groups() if g) if m else None
+
+
+# ---------- READ で書かれた作業フォルダのファイル（READ: https://a.md）を read_file の TOOL の行に直す ----------
+
+_READ_LINE_RE = re.compile(r"^[ \t]*(?:[-・*][ \t]+)?[`*]*READ[`*]*[ \t]*[:：][ \t]*[`*<\"「]*([^\s`*<>\"」]+)[`*>\"」]*[ \t]*$", re.MULTILINE)
+_ONLY_TOOLS_FENCE_RE = re.compile(r"```[a-zA-Z]*[ \t]*\n((?:TOOL: \{[^\n]*\n)+)```")
+
+
+def file_reads(raw: str, files: list[str], letter: str) -> tuple[str, list[str]]:
+    """``READ: https://club-guide.txt`` のように、ファイルの名前を READ で書いた行を、read_file の TOOL の行に直す。
+
+    2026-12-28 に Mac で、qwen3.5:4b は作業フォルダのファイルを読む頼みに 6 回ともこう書いた。
+    直すのは、``https://`` を外した全部が ``files``（手紙が名指しした、作業フォルダに本当にあるファイル）と同じときだけ。
+    手紙にそのまま書いてある URL と、``https://example.com/club-guide.txt`` のようにほかの場所が付いたものは、ページのまま扱う。
+    """
+    from urllib.parse import unquote
+
+    names: dict[str, list[str]] = {}
+    for rel in files:
+        for name in {rel, rel.rsplit("/", 1)[-1]}:
+            names.setdefault(name.casefold(), []).append(rel)
+    changed = False
+
+    def convert(m: re.Match[str]) -> str:
+        nonlocal changed
+        target = m.group(1)
+        if "://" in target and target in letter:
+            return m.group(0)
+        path = unquote(re.sub(r"^[A-Za-z]+://", "", target)).removeprefix("./").strip("/").removeprefix("作業フォルダ/")
+        found = names.get(path.casefold(), [])
+        if len(found) != 1:  # 同じ名前のファイルが 2 つあれば、どちらか分からない
+            return m.group(0)
+        changed = True
+        return "TOOL: " + json.dumps({"name": "read_file", "arguments": {"path": found[0]}}, ensure_ascii=False)
+
+    text = _READ_LINE_RE.sub(convert, raw) if names else raw
+    if not changed:
+        return raw, []
+    return _ONLY_TOOLS_FENCE_RE.sub(lambda m: m.group(1).rstrip("\n"), text), ["file_reads"]

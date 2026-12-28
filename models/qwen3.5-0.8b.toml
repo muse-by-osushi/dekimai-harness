@@ -9,7 +9,7 @@ console_tools = false          # 評価の権限の分類が 100% になるま�
 context_limit = 4096
 reasoning_effort = "none"
 tool_calls = "in_reply_json"
-repairs = ["fenced_directives", "call_directives", "named_calls", "fullwidth_quotes", "strip_prose", "trailing_comma", "json_repair", "name_dictionary", "hanzi_check"]
+repairs = ["fenced_directives", "call_directives", "named_calls", "file_reads", "fullwidth_quotes", "strip_prose", "trailing_comma", "json_repair", "name_dictionary", "hanzi_check"]
 max_tools_shown = 5
 keep_alive = "5m"
 

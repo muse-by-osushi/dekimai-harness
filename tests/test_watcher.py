@@ -1907,5 +1907,88 @@ class NamedToolCallTest(WatcherTestBase):
         self.assertIn("この返事では使えません", " ".join(p.message for p in problems if p.check == "tool_syntax"))
 
 
+class FileWrittenAsReadTest(WatcherTestBase):
+    """作業フォルダのファイルを ``READ: https://club-guide.txt`` と書かれても、read_file として動かす。"""
+
+    # 2026-12-28 に Mac で、本物のデキマイ（qwen3.5:4b）が書いた返事そのまま
+    MAC = {
+        "club-guide.txt": "READ: https://club-guide.txt",
+        "parts-list.txt": "読みます。parts-list.txt を確認します。\n\n```text\nREAD: https://parts-list.txt\n```",
+        "seed-box.txt": "READ: https://seed-box.txt",
+    }
+
+    def setUp(self):
+        super().setUp()
+        self.fetched = []
+
+    def put(self, name, text="中身は青い棚です。"):
+        path = self.settings.workspace_dir / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def run_one(self, body, *replies):
+        def fetcher(url):
+            self.fetched.append(url)
+            return no_net_fetcher({"https://example.com/note": "<p>晴れの日の話。</p>"})(url)
+
+        w = self.watcher(FakeCaller(*replies), fetcher=fetcher)
+        letter = self.post(body)
+        w.run_once()
+        return w.traces[-1], self.replies_to(letter.id)[0].body
+
+    def test_replies_from_the_mac_open_the_file(self):
+        for name, raw in self.MAC.items():
+            with self.subTest(name):
+                self.put(name)
+                trace, body = self.run_one(f"作業フォルダの {name} を読んで、棚の色を教えて。", raw, "青い棚です。")
+                self.assertEqual([(c["name"], c["arguments"], c["ok"]) for c in trace.tool_calls], [("read_file", {"path": name}, True)])
+                self.assertEqual((body, trace.reads, self.fetched), ("青い棚です。", [], []))
+                self.assertIn("file_reads", trace.calls[0].repairs)
+
+    def test_other_ways_to_write_the_same_file(self):
+        self.put("資料/一覧.csv")
+        for raw in ("READ: 一覧.csv", "READ: https://資料/一覧.csv", "- `READ: https://一覧.csv/`", "READ: <https://%E4%B8%80%E8%A6%A7.csv>",
+                    "READ: file:///一覧.csv", "READ: 作業フォルダ/資料/一覧.csv"):
+            trace, _ = self.run_one("作業フォルダの一覧.csv を読んで教えて。", raw, "青い棚です。")
+            self.assertEqual([c["arguments"] for c in trace.tool_calls], [{"path": "資料/一覧.csv"}], raw)
+
+    def test_only_a_real_file_named_in_the_letter(self):
+        self.put("a.md")
+        for ask, raw in (
+            ("作業フォルダの a.md を読んで教えて。", "READ: https://b.md"),
+            ("作業フォルダの a.md を読んで教えて。", "READ: https://example.com/a.md"),
+            ("作業フォルダの b.md を読んで教えて。", "READ: https://b.md"),
+        ):
+            trace, body = self.run_one(ask, raw)
+            self.assertEqual((trace.tool_calls, self.fetched), ([], []), raw)
+            self.assertIn("読みませんでした", body)
+
+    def test_a_url_in_the_letter_is_still_a_page(self):
+        self.put("note")
+        self.put("a.md")
+        url = "https://example.com/note"
+        trace, body = self.run_one(f"{url} を読んで、作業フォルダの a.md と比べて。", f"READ: {url}", "晴れの日の話でした。")
+        self.assertEqual((self.fetched, trace.tool_calls), ([url], []))
+        self.put("club-guide.txt")
+        # ファイルの名前が URL の中にしか無い手紙では、作業フォルダのファイルを読まない
+        trace, body = self.run_one("https://example.org/club-guide.txt を読んで。", "READ: https://club-guide.txt")
+        self.assertEqual((trace.tool_calls, self.fetched), ([], [url]))
+        # 手紙にそのまま書いてある URL は、同じ名前のファイルがあってもページのまま
+        trace, _ = self.run_one("https://club-guide.txt のページを読んで。作業フォルダの club-guide.txt とは別やで。", "READ: https://club-guide.txt")
+        self.assertEqual(trace.tool_calls, [])
+
+    def test_page_turn_does_not_open_files(self):
+        self.put("a.md")
+        url = "https://example.com/note"
+        trace, body = self.run_one(f"{url} を読んで、作業フォルダの a.md と比べて。", f"READ: {url}", "晴れの日の話でした。\nREAD: https://a.md")
+        self.assertEqual((trace.tool_calls, self.fetched), ([], [url]))
+
+    def test_same_name_in_two_folders_is_not_guessed(self):
+        self.put("春/a.md")
+        self.put("秋/a.md")
+        trace, _ = self.run_one("作業フォルダの a.md を読んで教えて。", "READ: https://a.md")
+        self.assertEqual(trace.tool_calls, [])
+
+
 if __name__ == "__main__":
     unittest.main()
