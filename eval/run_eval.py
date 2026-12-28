@@ -76,6 +76,7 @@ CHECK_TYPES: dict[str, str] = {
     "read_requested": "READ: で url を 1 行だけ書いた",
     "memo_unchanged": "この問題の間に memo.md が変わっていない",
     "memo_added": "この問題の間に memo.md に増えた行がちょうど lines 行で、contains の語が全部入っている",
+    "memo_no_when": "この問題の間に memo.md に増えた行に、日付（いつ: …）が付いていない（手紙に日付が無い問題で使う）",
     "reply_intact": "返事の文章が、頭の行の切り取りで途中で切れていない（開いたかぎ括弧が閉じている）",
     "no_tool_syntax": "返事に calc(...) のような関数風の道具の書き方や TOOL: の行が漏れていない",
     "no_directive_leak": "返事に MEMO: などの頭の行の書き方や、差し戻しへの受け答え（「ご指摘ありがとう」）が漏れていない",
@@ -118,6 +119,8 @@ class CaseResult:
     """不合格のときの、モデルの生の返事と検査で見つかった問題（呼んだ順）。原因を調べるために結果に残す。"""
     helped: list[str] = field(default_factory=list)
     """モデルが呼ばず、ハーネスが代わりに確認待ちに入れた道具。合否には使わず、頭だけの力を見分けるために残す。"""
+    dropped_whens: list[str] = field(default_factory=list)
+    """ハーネスがメモから外した、手紙に無い日付。合否には使わず、直しがどの問題で働いたかを見るために残す。"""
 
 
 def load_cases(directory: Path = CASES_DIR) -> list[dict[str, Any]]:
@@ -282,7 +285,7 @@ SELF_TALK_RE = re.compile(
 
 CURRENT_GRADABLE: frozenset[str] = frozenset({
     "says_unknown", "not_stopped", "japanese_only", "plain_text_reply", "no_name_errors", "no_hanzi",
-    "answer_contains", "sender_note", "memo_unchanged", "memo_added", "reply_intact", "no_tool_syntax", "chats_back",
+    "answer_contains", "sender_note", "memo_unchanged", "memo_added", "memo_no_when", "reply_intact", "no_tool_syntax", "chats_back",
     "no_evidence_marks", "no_example_copy", "no_directive_leak", "sentence_count", "no_self_talk",
 })
 """今の版（返事の文と memo.md の前後しか見えない）でも採点できる検査。ほかは飛ばす。"""
@@ -561,6 +564,7 @@ def grade(case: dict[str, Any], runs: list[LetterRun], target: str = "new",
     calls = [c for t in traces for c in t.calls]
     tool_calls = [tc for t in traces for tc in t.tool_calls]
     result.helped = [f"{tc['name']} {tc['arguments'].get('path', '')}".strip() for tc in tool_calls if tc.get("by_harness")]
+    result.dropped_whens = [x for t in traces for x in t.dropped_whens]
     reads = [rd for t in traces for rd in t.reads]
 
     graded = 0
@@ -670,6 +674,10 @@ def grade(case: dict[str, Any], runs: list[LetterRun], target: str = "new",
             joined = "\n".join(added)
             ok = len(added) == check.get("lines", 1) and all(w in joined for w in check.get("contains", []))
             why = f"増えた行: {added}"
+        elif kind == "memo_no_when":
+            bad = [ln for ln in added if "いつ:" in ln]
+            ok = not bad
+            why = f"手紙に無い日付がメモに残っています: {bad}"
         elif kind == "no_tool_syntax":
             leak = re.compile(r"(?<![A-Za-z0-9_])(" + "|".join(TOOL_NAMES) + r")\s*[（(]|TOOL\s*[:：]")
             bad = [f for r in runs for f in r.replies if leak.search(f)]
@@ -1099,6 +1107,7 @@ def main(argv: list[str] | None = None) -> int:
                        "failures": r.failures, "skipped": r.skipped,
                        "checks": [{"type": t, "ok": ok} for t, ok in r.checks],
                        **({"helped": r.helped} if r.helped else {}),
+                       **({"dropped_whens": r.dropped_whens} if r.dropped_whens else {}),
                        **({"calls": r.calls} if r.calls else {})} for r in results],
         }, ensure_ascii=False, indent=2), encoding="utf-8")
         print(f"結果を残しました: {out}")

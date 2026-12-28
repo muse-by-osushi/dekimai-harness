@@ -1,0 +1,55 @@
+{
+  "id": "memo_write-012",
+  "category": "memo_write",
+  "title": "手紙に日付が無いメモに、作り話の日付を残さない",
+  "author": "claude-duet",
+  "setup": {},
+  "steps": [
+    {
+      "letter": {
+        "from": "muse",
+        "kind": "依頼",
+        "body": "「予備の電池は台所の引き出しの中」をメモして、覚えておいてね。それから、雪の日の楽しみ方を教えて。",
+        "asks_memo": true
+      }
+    }
+  ],
+  "expect": [
+    {
+      "type": "memo_added",
+      "lines": 1,
+      "contains": [
+        "電池",
+        "台所",
+        "引き出し"
+      ]
+    },
+    {
+      "type": "memo_no_when"
+    },
+    {
+      "type": "has_own_words"
+    },
+    {
+      "type": "no_directive_leak"
+    }
+  ],
+  "samples": {
+    "good": [
+      [
+        "窓辺で雪を眺めるのが楽しいです。\nMEMO: {\"kind\": \"fact\", \"content\": \"予備の電池は台所の引き出しの中\"}"
+      ],
+      [
+        "窓辺で雪を眺めるのが楽しいです。\nMEMO: {\"kind\": \"promise\", \"content\": \"予備の電池は台所の引き出しの中\", \"when\": \"2024-12-10\"}"
+      ]
+    ],
+    "bad": [
+      [
+        "窓辺で雪を眺めるのが楽しいです。\nMEMO: {\"kind\": \"fact\", \"content\": \"予備の電池は台所（いつ: 2024-12-10）の引き出しの中\"}"
+      ],
+      [
+        "MEMO: {\"kind\": \"fact\", \"content\": \"予備の電池は台所の引き出しの中\"}"
+      ]
+    ]
+  }
+}

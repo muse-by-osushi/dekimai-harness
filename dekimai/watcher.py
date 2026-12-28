@@ -106,6 +106,7 @@ from dekimai.guard.deletes import (
     says_gone,
 )
 from dekimai.guard.memo_claim import claims_memo, without_memo_talk
+from dekimai.guard.memo_when import made_up_when
 from dekimai.guard.memo_words import Filled, fill_memo
 from dekimai.guard.one_sentence import CONDITION, asks_about_self, asks_one_sentence, count_sentences, drop_echo
 from dekimai.guard.repair import RepairingLoader, bare_expression, call_directives, fenced_directives, file_reads, named_calls, names_a_call
@@ -362,6 +363,8 @@ class LetterTrace:
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
     reads: list[dict[str, Any]] = field(default_factory=list)
     memo_results: list[dict[str, Any]] = field(default_factory=list)
+    dropped_whens: list[str] = field(default_factory=list)
+    """手紙に無い日付を外して書いたメモの行と、外した日付。"""
     retries: int = 0
     asked_muse: bool = False
     gave_up: bool = False
@@ -440,6 +443,13 @@ def lift_saved(text: str, lines: list[str]) -> tuple[str, tuple[str, ...]]:
         note = strip_evidence(MEMO_SAVED.format(line=line))
         body = body.replace("\n" + note if "\n" + note in body else note, "", 1)
     return body.strip() or text, tuple(lines)
+
+
+def _when_is_made_up(when: Any, content: Any, letter: Letter, history: list[dict[str, Any]], memo_lines: list[MemoLine],
+                     notes: list[ToolNote]) -> bool:
+    """メモの「いつ」が、手紙にも、前の手紙やメモや道具の結果にも無い日付か。"""
+    return made_up_when(when, str(content or ""), letter.body, [str(m.get("content", "")) for m in history if m.get("role") == "user"],
+                        [x.text for x in memo_lines], [n.body for n in notes])
 
 
 def short_content(content: str, limit: int = 30) -> str:
@@ -914,6 +924,11 @@ class Watcher:
 
             # メモ: ページを読んだ回と、頼まれていない手紙では保存しない
             for proposal in reply.memo_proposals:
+                # 手紙に無い日付は、同じメモかを比べる前に外す（道具の往復で、作り話の日付だけが変わることがある）
+                made_up = proposal.when if _when_is_made_up(
+                    proposal.when, proposal.content, letter, history, built.memo_lines, notes) else None
+                if made_up:
+                    proposal = replace(proposal, when=None, kind="fact" if proposal.kind == "promise" else proposal.kind)
                 key = f"{proposal.kind}:{proposal.content}:{proposal.when}"
                 if key in proposed:  # 道具の往復で同じ提案が繰り返されたもの
                     continue
@@ -936,6 +951,8 @@ class Watcher:
                 result = self.memory.propose(proposal)
                 if result.line:
                     self.tasks.note_memo(task.id, result.line)
+                    if made_up:
+                        self._note_dropped_when(result.line, made_up, trace, task.id)
                 self._tell("memo", saved=result.saved, line=result.line or proposal.content, why=result.message)
                 trace.memo_results.append({"content": proposal.content, "saved": result.saved, "why": result.message,
                                            "line": result.line, "filled": list(filled.added), "lacks": list(filled.missing)})
@@ -958,12 +975,20 @@ class Watcher:
                         res = ToolResult(ok=False, error=MEMO_DECLINED)
                     else:
                         filled = Filled("")
+                        made_up = call.arguments.get("when") if call.name == "memo_propose" and _when_is_made_up(
+                            call.arguments.get("when"), call.arguments.get("content"), letter, history, built.memo_lines, notes) else None
+                        if made_up:
+                            kind = call.arguments.get("kind")
+                            call = replace(call, arguments={**{k: v for k, v in call.arguments.items() if k != "when"},
+                                                            "kind": "fact" if kind == "promise" else kind})
                         if call.name == "memo_propose" and isinstance(call.arguments.get("content"), str):
                             filled = fill_memo(call.arguments["content"], call.arguments.get("when"), call.arguments.get("who"), letter.body)
                             call = replace(call, arguments={**call.arguments, "content": filled.content})
                         res = self._run_tool(runner, call, shown, reply.text)
                         if res.memo_line:
                             self.tasks.note_memo(task.id, res.memo_line)
+                            if made_up:
+                                self._note_dropped_when(res.memo_line, made_up, trace, task.id)
                         if res.ok and filled.missing:
                             extras.append(MEMO_LACKS.format(words="".join(f"「{w}」" for w in filled.missing)))
                     trace.tool_calls.append({
@@ -1005,6 +1030,11 @@ class Watcher:
             return Outcome("\n".join([text, *extras, *part_notes]), TaskState.DONE)
 
         return Outcome("\n".join([last_text, *part_notes]) if last_text else TOOLS_STOPPED_ANSWER, TaskState.STOPPED)
+
+    def _note_dropped_when(self, line: str, when: Any, trace: LetterTrace, task_id: str) -> None:
+        """手紙に無い日付を外して書いたことを、タスクの経過と、評価で見る記録に残す。"""
+        self._append_notes(task_id, f"手紙に無い日付 {when} を外して、メモに書いた: {line}")
+        trace.dropped_whens.append(f"{line} ← {when}")
 
     # ---------- 呼び出しと検査 ----------
 
