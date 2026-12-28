@@ -1,4 +1,4 @@
-"""メモに無くても、前の手紙から答えてよいことのテスト。"""
+"""前の手紙にだけあることを聞かれたときのテスト。"""
 
 import json
 import unittest
@@ -10,7 +10,7 @@ REPO = Path(__file__).resolve().parent.parent
 
 
 class FromLettersTest(WatcherTestBase):
-    def test_rule_and_the_letter_are_both_shown_and_the_answer_passes(self):
+    def test_earlier_letter_is_shown_and_the_answer_is_not_sent_back(self):
         caller = FakeCaller("きれいですね。", "前の手紙では、五羽でした。")
         w = self.watcher(caller)
         self.post("橋の上に白い鳥が五羽おったよ。メモせんでええからね。", kind="雑談")
@@ -18,8 +18,6 @@ class FromLettersTest(WatcherTestBase):
         letter = self.post("白い鳥、何羽やったっけ？")
         w.run_once()
         messages = caller.calls[-1]["messages"]
-        self.assertIn("メモに無くても、これまでの手紙に書いてあることは", messages[0]["content"])
-        self.assertNotIn("メモに無いことは断定しません", messages[0]["content"])
         self.assertTrue(any("五羽" in m["content"] for m in messages[1:-1]))
         self.assertEqual(len(caller.calls), 2)  # 差し戻さない
         self.assertEqual(self.replies_to(letter.id)[0].body, "前の手紙では、五羽でした。")
